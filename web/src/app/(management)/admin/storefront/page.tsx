@@ -1,64 +1,46 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import Link from 'next/link';
-import {
-  Clock,
-  Edit3,
-  Eye,
-  EyeOff,
-  History,
-  Image as ImageIcon,
-  Layers,
-  LayoutGrid,
-  LayoutList,
-  RotateCcw,
-  Sparkles,
-} from 'lucide-react';
+import { ArrowDown, ArrowUp, Plus, Save, Trash2 } from 'lucide-react';
 import toast from 'react-hot-toast';
 import type {
   AdminStorefrontOverviewDto,
-  HomepageVersionSummaryDto,
+  CategoriesConfigDto,
+  CmsCategoryItemDto,
 } from '@/shared/storefront-types';
+import type { CategoryDto } from '@/shared/types';
 import { AdminShell } from '@/components/admin/AdminShell';
 import { StorefrontBar } from '@/components/admin/StorefrontBar';
-import { adminApi } from '@/lib/api';
+import { adminApi, getMediaUrl } from '@/lib/api';
 
-function editHref(type: string) {
-  switch (type) {
-    case 'HERO_CAROUSEL':
-      return '/admin/storefront/hero-banners';
-    case 'SECONDARY_BANNERS':
-      return '/admin/storefront/secondary-banners';
-    case 'CATEGORIES':
-      return '/admin/storefront/categories';
-    case 'PROMO_BANNER':
-      return '/admin/storefront/promotions';
-    default:
-      return '/admin/storefront/sections';
-  }
-}
+const PASTELS = ['#E8F8F0', '#EFFAF3', '#EAF4FF', '#FFFBE6', '#FFF3E6', '#FFEFE8', '#FFF0F3'];
 
-export default function StorefrontOverviewPage() {
-  const [data, setData] = useState<AdminStorefrontOverviewDto | null>(null);
-  const [versions, setVersions] = useState<HomepageVersionSummaryDto[]>([]);
-  const [loading, setLoading] = useState(true);
+export default function HomepageCategoriesPage() {
+  const [allCats, setAllCats] = useState<CategoryDto[]>([]);
+  const [items, setItems] = useState<CmsCategoryItemDto[]>([]);
+  const [config, setConfig] = useState<CategoriesConfigDto>({
+    title: 'Shop by Category',
+    seeAllText: 'View All',
+    seeAllLink: '/category/all',
+    desktopColumns: 10,
+    mobileColumns: 5,
+    defaultCount: 20,
+  });
+  const [addCatId, setAddCatId] = useState('');
+  const [hasChanges, setHasChanges] = useState(false);
 
   const load = async () => {
-    setLoading(true);
     try {
-      const [ov, vr] = await Promise.all([
+      const [ov, cRes] = await Promise.all([
         adminApi.get<{ success: true } & AdminStorefrontOverviewDto>('/admin/storefront'),
-        adminApi.get<{ success: true; versions: HomepageVersionSummaryDto[] }>(
-          '/admin/storefront/versions',
-        ),
+        adminApi.getCategories(),
       ]);
-      setData(ov);
-      setVersions(vr.versions || []);
+      setItems(ov.draft.categories || []);
+      setConfig(ov.draft.categoriesConfig);
+      setAllCats(cRes.categories || []);
+      setHasChanges(ov.settings.hasUnpublishedChanges);
     } catch {
-      toast.error('Failed to load storefront overview');
-    } finally {
-      setLoading(false);
+      toast.error('Failed to load homepage categories');
     }
   };
 
@@ -66,167 +48,180 @@ export default function StorefrontOverviewPage() {
     void load();
   }, []);
 
-  const toggleSection = async (id: string, isVisible: boolean) => {
+  const move = (idx: number, dir: -1 | 1) => {
+    const next = [...items];
+    const target = idx + dir;
+    if (target < 0 || target >= next.length) return;
+    [next[idx], next[target]] = [next[target], next[idx]];
+    setItems(next.map((c, i) => ({ ...c, sortOrder: i })));
+  };
+
+  const addExistingCategory = () => {
+    const cat = allCats.find((c) => c.id === addCatId);
+    if (!cat) return;
+    if (items.some((i) => i.categoryId === cat.id)) {
+      return toast.error('Already added to homepage');
+    }
+    setItems((prev) => [
+      ...prev,
+      {
+        categoryId: cat.id,
+        slug: cat.slug,
+        name: cat.name,
+        displayName: cat.name,
+        image: cat.image,
+        icon: cat.icon,
+        bgColor: PASTELS[prev.length % PASTELS.length],
+        isVisible: true,
+        sortOrder: prev.length,
+      },
+    ]);
+    setAddCatId('');
+  };
+
+  const saveDraft = async () => {
     try {
-      await adminApi.patch(`/admin/storefront/sections/${id}`, { isVisible: !isVisible });
-      toast.success('Visibility updated in draft');
-      void load();
+      await adminApi.patch('/admin/storefront/settings', {
+        categories: items.map((c, i) => ({ ...c, sortOrder: i })),
+        categoriesConfig: config,
+      });
+      setHasChanges(true);
+      toast.success('Homepage categories saved to draft');
     } catch {
-      toast.error('Could not update visibility');
+      toast.error('Save failed');
     }
   };
 
-  const restore = async (id: string, vNum: number) => {
-    if (!confirm(`Restore Homepage Version v${vNum}? This will publish it immediately.`)) return;
-    try {
-      await adminApi.post(`/admin/storefront/restore/${id}`, {});
-      toast.success(`Restored v${vNum}`);
-      void load();
-    } catch {
-      toast.error('Restore failed');
-    }
-  };
+  const missingCats = allCats.filter((c) => !items.some((i) => i.categoryId === c.id));
 
   return (
     <AdminShell>
       <StorefrontBar
-        title="Homepage Overview"
-        subtitle="Manage every section of your Swipto customer homepage. Drafts stay hidden until published."
-        hasChanges={data?.settings.hasUnpublishedChanges}
-        onPublished={() => void load()}
+        title="Homepage Categories"
+        subtitle="Circular category grid (10/row desktop, 5/row mobile). Removing here does NOT delete the category or its products."
+        hasChanges={hasChanges}
+        onPublished={() => setHasChanges(false)}
+        extra={
+          <button type="button" onClick={() => void saveDraft()} className="admin-btn-secondary">
+            <Save size={14} /> Save Draft
+          </button>
+        }
       />
 
-      {loading || !data ? (
-        <div className="p-12 text-center text-sm text-[#737373]">Loading storefront...</div>
-      ) : (
-        <div className="space-y-6">
-          {/* Summary KPI Grid */}
-          <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-3">
-            {[
-              { label: 'Hero Banners', value: data.stats.activeHeroBanners, icon: ImageIcon, href: '/admin/storefront/hero-banners' },
-              { label: 'Secondary', value: data.stats.activeSecondaryBanners, icon: LayoutGrid, href: '/admin/storefront/secondary-banners' },
-              { label: 'Categories', value: data.stats.visibleCategories, icon: Layers, href: '/admin/storefront/categories' },
-              { label: 'Sections', value: data.stats.activeProductSections, icon: LayoutList, href: '/admin/storefront/sections' },
-              { label: 'Featured Items', value: data.stats.featuredProducts, icon: Sparkles, href: '/admin/products' },
-              { label: 'Scheduled', value: data.stats.scheduledPromotions, icon: Clock, href: '/admin/storefront/promotions' },
-              { label: 'Draft Status', value: data.stats.unpublishedChanges ? 'Draft' : 'Live', icon: Eye, href: '/admin/storefront/preview' },
-            ].map((c) => {
-              const Icon = c.icon;
-              return (
-                <Link
-                  key={c.label}
-                  href={c.href}
-                  className="admin-card p-4 hover:border-[#008749] transition-colors flex flex-col gap-2"
-                >
-                  <Icon size={17} className="text-[#008749]" />
-                  <p className="text-xl font-extrabold text-[#161616] tabular-nums">{c.value}</p>
-                  <p className="text-[11px] font-semibold text-[#525252]">{c.label}</p>
-                </Link>
-              );
-            })}
-          </div>
+      <div className="admin-card p-5 mb-6 grid grid-cols-1 md:grid-cols-4 gap-4 items-end">
+        <label className="text-xs font-semibold text-[#525252] flex flex-col gap-1">
+          Section Title
+          <input className="admin-input" value={config.title} onChange={(e) => setConfig({ ...config, title: e.target.value })} />
+        </label>
+        <label className="text-xs font-semibold text-[#525252] flex flex-col gap-1">
+          See All Text
+          <input className="admin-input" value={config.seeAllText} onChange={(e) => setConfig({ ...config, seeAllText: e.target.value })} />
+        </label>
+        <label className="text-xs font-semibold text-[#525252] flex flex-col gap-1">
+          See All Link
+          <input className="admin-input" value={config.seeAllLink} onChange={(e) => setConfig({ ...config, seeAllLink: e.target.value })} />
+        </label>
+        <label className="text-xs font-semibold text-[#525252] flex flex-col gap-1">
+          Homepage Count
+          <input
+            type="number"
+            min={5}
+            max={40}
+            className="admin-input tabular-nums"
+            value={config.defaultCount}
+            onChange={(e) => setConfig({ ...config, defaultCount: Number(e.target.value) })}
+          />
+        </label>
+      </div>
 
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            {/* Visual Section Map */}
-            <div className="lg:col-span-2 admin-card p-5 sm:p-6">
-              <div className="flex items-center justify-between mb-4">
-                <h3 className="text-base font-extrabold text-[#161616]">Homepage Sections</h3>
-                <Link href="/admin/storefront/layout" className="text-xs font-bold text-[#008749] hover:underline">
-                  Reorder Layout →
-                </Link>
-              </div>
-              <div className="space-y-2.5">
-                {data.draft.sections
-                  .slice()
-                  .sort((a, b) => a.displayOrder - b.displayOrder)
-                  .map((s, idx) => (
-                    <div
-                      key={s.id}
-                      className={`p-3.5 rounded-xl border flex flex-wrap items-center justify-between gap-3 ${
-                        s.isVisible
-                          ? 'bg-white border-[#E8E8E8]'
-                          : 'bg-[#F7F8FA] border-dashed border-[#CBD5E1] opacity-75'
-                      }`}
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <span className="w-7 h-7 rounded-lg bg-[#EFFAF3] text-[#006B39] text-xs font-extrabold flex items-center justify-center tabular-nums shrink-0">
-                          {idx + 1}
-                        </span>
-                        <div className="min-w-0">
-                          <p className="text-sm font-bold text-[#161616] truncate">{s.title}</p>
-                          <p className="text-[11px] text-[#737373]">
-                            {s.type.replace(/_/g, ' ')}
-                            {s.selectionType ? ` • ${s.selectionType.replace(/_/g, ' ')}` : ''}
-                          </p>
-                        </div>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => void toggleSection(s.id, s.isVisible)}
-                          className="p-2 rounded-lg border border-[#E8E8E8] hover:bg-[#EFFAF3] text-[#525252] cursor-pointer"
-                          title={s.isVisible ? 'Hide section' : 'Show section'}
-                        >
-                          {s.isVisible ? <Eye size={15} /> : <EyeOff size={15} />}
-                        </button>
-                        <Link href={editHref(s.type)} className="admin-btn-secondary !py-1.5 !min-h-0 text-xs">
-                          <Edit3 size={13} /> Edit
-                        </Link>
-                      </div>
-                    </div>
-                  ))}
-              </div>
-            </div>
-
-            {/* Version History & Rollback */}
-            <div className="admin-card p-5 sm:p-6">
-              <div className="flex items-center gap-2 mb-4">
-                <History size={17} className="text-[#008749]" />
-                <h3 className="text-base font-extrabold text-[#161616]">Version History</h3>
-              </div>
-              <p className="text-xs text-[#525252] mb-4">
-                Current live version:{' '}
-                <b>v{data.publishedVersion?.versionNumber ?? 1}</b> · Last saved{' '}
-                {new Date(data.settings.updatedAt).toLocaleString('en-IN')}
-              </p>
-              <div className="space-y-2.5 max-h-[420px] overflow-y-auto">
-                {versions.map((v) => {
-                  const isCurrent = v.id === data.publishedVersion?.id;
-                  return (
-                    <div
-                      key={v.id}
-                      className={`p-3 rounded-xl border ${
-                        isCurrent ? 'bg-[#EFFAF3] border-[#CFEBD9]' : 'bg-[#F7F8FA] border-[#E8E8E8]'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-sm font-extrabold text-[#161616] tabular-nums">
-                          v{v.versionNumber}
-                        </span>
-                        {isCurrent ? (
-                          <span className="admin-pill">Live</span>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => void restore(v.id, v.versionNumber)}
-                            className="inline-flex items-center gap-1 text-xs font-bold text-[#006B39] hover:underline cursor-pointer"
-                          >
-                            <RotateCcw size={12} /> Restore
-                          </button>
-                        )}
-                      </div>
-                      <p className="text-xs text-[#525252] mt-1">{v.label || 'Published update'}</p>
-                      <p className="text-[11px] text-[#737373] mt-0.5">
-                        {v.publishedByName || 'Admin'} • {new Date(v.createdAt).toLocaleString('en-IN')}
-                      </p>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
+      {missingCats.length > 0 && (
+        <div className="admin-card p-4 mb-5 flex flex-wrap items-center gap-3">
+          <select
+            value={addCatId}
+            onChange={(e) => setAddCatId(e.target.value)}
+            className="admin-input flex-1 max-w-sm"
+          >
+            <option value="">Select category to add...</option>
+            {missingCats.map((c) => (
+              <option key={c.id} value={c.id}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+          <button type="button" onClick={addExistingCategory} className="admin-btn-primary">
+            <Plus size={15} /> Add to Homepage
+          </button>
         </div>
       )}
+
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        {items.map((c, idx) => (
+          <div key={c.categoryId} className="admin-card p-3.5 flex items-center gap-3">
+            <div
+              style={{ backgroundColor: c.bgColor || '#EFFAF3' }}
+              className="w-12 h-12 rounded-full border border-[#E8E8E8] overflow-hidden flex items-center justify-center shrink-0 text-lg"
+            >
+              {c.image ? (
+                <img src={getMediaUrl(c.image)} alt="" className="w-full h-full object-cover" />
+              ) : (
+                c.icon || c.name.charAt(0)
+              )}
+            </div>
+            <div className="flex-1 min-w-0 space-y-1">
+              <input
+                className="admin-input !py-1.5 !min-h-0 text-xs font-bold"
+                value={c.displayName || c.name}
+                onChange={(e) =>
+                  setItems((prev) =>
+                    prev.map((x, i) => (i === idx ? { ...x, displayName: e.target.value } : x)),
+                  )
+                }
+              />
+              <div className="flex items-center gap-2">
+                <input
+                  type="color"
+                  value={c.bgColor || '#EFFAF3'}
+                  onChange={(e) =>
+                    setItems((prev) =>
+                      prev.map((x, i) => (i === idx ? { ...x, bgColor: e.target.value } : x)),
+                    )
+                  }
+                  className="w-8 h-6 rounded border border-[#E8E8E8]"
+                />
+                <label className="text-[11px] font-semibold flex items-center gap-1 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={c.isVisible}
+                    onChange={(e) =>
+                      setItems((prev) =>
+                        prev.map((x, i) => (i === idx ? { ...x, isVisible: e.target.checked } : x)),
+                      )
+                    }
+                    className="accent-[#008749]"
+                  />
+                  Visible
+                </label>
+              </div>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <button type="button" onClick={() => move(idx, -1)} className="p-1.5 rounded-lg border border-[#E8E8E8] hover:bg-[#EFFAF3] cursor-pointer">
+                <ArrowUp size={13} />
+              </button>
+              <button type="button" onClick={() => move(idx, 1)} className="p-1.5 rounded-lg border border-[#E8E8E8] hover:bg-[#EFFAF3] cursor-pointer">
+                <ArrowDown size={13} />
+              </button>
+              <button
+                type="button"
+                title="Remove from homepage only"
+                onClick={() => setItems((prev) => prev.filter((_, i) => i !== idx))}
+                className="p-1.5 rounded-lg border border-[#E8E8E8] text-[#DC2626] hover:bg-[#FEF2F2] cursor-pointer"
+              >
+                <Trash2 size={13} />
+              </button>
+            </div>
+          </div>
+        ))}
+      </div>
     </AdminShell>
   );
 }

@@ -1,220 +1,168 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { use, useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { ExternalLink, UserPlus } from 'lucide-react';
+import { ChevronLeft } from 'lucide-react';
 import toast from 'react-hot-toast';
-import type { UserDto } from '@/shared/types';
+import type { CommissionDto, UserDto } from '@/shared/types';
 import { AdminShell } from '@/components/admin/AdminShell';
 import { adminApi } from '@/lib/api';
 
-export default function AdminDeliveryPartnersPage() {
-  const [partners, setPartners] = useState<UserDto[]>([]);
-  const [showCreate, setShowCreate] = useState(false);
-  const [form, setForm] = useState({
-    name: '',
-    email: '',
-    phone: '',
-    password: '',
-    vehicleType: 'Bike',
-    vehicleNumber: '',
-    licenseNumber: '',
-    commissionRate: '0.15',
-    maxActiveOrders: '1',
-  });
+export default function AdminPartnerDetailsPage({
+  params,
+}: {
+  params: Promise<{ id: string }>;
+}) {
+  const { id } = use(params);
+  const [partner, setPartner] = useState<UserDto | null>(null);
+  const [commissions, setCommissions] = useState<CommissionDto[]>([]);
+  const [rate, setRate] = useState('0.15');
+  const [maxOrders, setMaxOrders] = useState('1');
 
-  const load = async () => {
+  const load = useCallback(async () => {
     try {
-      const res = await adminApi.get<{ success: true; partners: UserDto[] }>(
-        '/admin/delivery-partners',
-      );
-      setPartners(res.partners);
+      const res = await adminApi.get<{
+        success: true;
+        partner: UserDto;
+        commissions: CommissionDto[];
+      }>(`/admin/delivery-partners/${id}`);
+      setPartner(res.partner);
+      setCommissions(res.commissions);
+      setRate(String(res.partner.deliveryProfile?.commissionRate ?? 0.15));
+      setMaxOrders(String(res.partner.deliveryProfile?.maxActiveOrders ?? 1));
     } catch {
-      toast.error('Failed to load delivery partners');
+      toast.error('Failed to load partner details');
     }
-  };
+  }, [id]);
 
   useEffect(() => {
     void load();
-  }, []);
+  }, [load]);
 
-  const handleCreate = async (e: React.FormEvent) => {
+  const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
-      await adminApi.post('/admin/delivery-partners', {
-        name: form.name,
-        email: form.email,
-        phone: form.phone,
-        password: form.password,
-        vehicleType: form.vehicleType,
-        vehicleNumber: form.vehicleNumber,
-        licenseNumber: form.licenseNumber,
-        commissionRate: Number(form.commissionRate),
-        maxActiveOrders: Number(form.maxActiveOrders),
+      await adminApi.patch(`/admin/delivery-partners/${id}`, {
+        commissionRate: Number(rate),
+        maxActiveOrders: Number(maxOrders),
       });
-      toast.success('Delivery partner created');
-      setShowCreate(false);
+      toast.success('Partner settings updated');
       void load();
-    } catch (err) {
-      toast.error((err as Error).message || 'Create failed');
+    } catch {
+      toast.error('Update failed');
+    }
+  };
+
+  const handleBulkCredit = async () => {
+    try {
+      await adminApi.patch(`/admin/commissions/bulk-credit/${id}`, {});
+      toast.success('Pending commissions credited');
+      void load();
+    } catch {
+      toast.error('Bulk credit failed');
     }
   };
 
   return (
     <AdminShell>
-      <div className="flex flex-wrap justify-between items-center gap-3 mb-6">
-        <div>
-          <h2 className="text-xl sm:text-2xl font-extrabold text-[#161616] tracking-tight">
-            Delivery Partner Fleet
-          </h2>
-          <p className="text-xs sm:text-sm text-[#525252] mt-0.5">
-            Onboard riders, view live availability, and configure commission rates.
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={() => setShowCreate((v) => !v)}
-          className="admin-btn-primary"
+      <div className="flex items-center gap-3 mb-6">
+        <Link
+          href="/admin/delivery-partners"
+          className="w-10 h-10 rounded-xl bg-white border border-[#E8E8E8] flex items-center justify-center text-[#161616] hover:bg-[#EFFAF3] hover:text-[#008749] transition-colors"
         >
-          <UserPlus size={16} /> Add Partner
-        </button>
+          <ChevronLeft size={18} />
+        </Link>
+        <h2 className="text-xl sm:text-2xl font-extrabold text-[#161616]">
+          {partner?.name || 'Partner Details'}
+        </h2>
       </div>
 
-      {showCreate && (
-        <form
-          onSubmit={handleCreate}
-          className="admin-card p-5 sm:p-6 mb-6 grid grid-cols-1 md:grid-cols-3 gap-4"
-        >
-          <input
-            type="text"
-            required
-            placeholder="Full Name"
-            value={form.name}
-            onChange={(e) => setForm({ ...form, name: e.target.value })}
-            className="admin-input"
-          />
-          <input
-            type="email"
-            required
-            placeholder="Email"
-            value={form.email}
-            onChange={(e) => setForm({ ...form, email: e.target.value })}
-            className="admin-input"
-          />
-          <input
-            type="tel"
-            required
-            placeholder="Phone"
-            value={form.phone}
-            onChange={(e) => setForm({ ...form, phone: e.target.value })}
-            className="admin-input"
-          />
-          <input
-            type="password"
-            required
-            placeholder="Initial Password"
-            value={form.password}
-            onChange={(e) => setForm({ ...form, password: e.target.value })}
-            className="admin-input"
-          />
-          <input
-            type="text"
-            placeholder="Vehicle Type (Bike / Scooter)"
-            value={form.vehicleType}
-            onChange={(e) => setForm({ ...form, vehicleType: e.target.value })}
-            className="admin-input"
-          />
-          <input
-            type="text"
-            placeholder="Vehicle Number"
-            value={form.vehicleNumber}
-            onChange={(e) => setForm({ ...form, vehicleNumber: e.target.value })}
-            className="admin-input"
-          />
-          <input
-            type="number"
-            step="0.01"
-            min="0"
-            max="1"
-            placeholder="Commission Rate (0.15 = 15%)"
-            value={form.commissionRate}
-            onChange={(e) => setForm({ ...form, commissionRate: e.target.value })}
-            className="admin-input tabular-nums"
-          />
-          <input
-            type="number"
-            min="1"
-            max="10"
-            placeholder="Max Active Orders"
-            value={form.maxActiveOrders}
-            onChange={(e) => setForm({ ...form, maxActiveOrders: e.target.value })}
-            className="admin-input tabular-nums"
-          />
-          <button type="submit" className="admin-btn-primary">
-            Create Partner
-          </button>
-        </form>
-      )}
+      {partner && (
+        <div className="space-y-6">
+          <form
+            onSubmit={handleSaveSettings}
+            className="admin-card p-6 grid grid-cols-1 md:grid-cols-3 gap-4 items-end"
+          >
+            <div>
+              <label className="block text-xs font-semibold text-[#525252] mb-1.5">
+                Commission Rate (0.15 = 15%)
+              </label>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                max="1"
+                value={rate}
+                onChange={(e) => setRate(e.target.value)}
+                className="admin-input tabular-nums"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-[#525252] mb-1.5">
+                Max Active Orders
+              </label>
+              <input
+                type="number"
+                min="1"
+                max="10"
+                value={maxOrders}
+                onChange={(e) => setMaxOrders(e.target.value)}
+                className="admin-input tabular-nums"
+              />
+            </div>
+            <button type="submit" className="admin-btn-primary">
+              Update Partner Config
+            </button>
+          </form>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
-        {partners.map((p) => (
-          <div key={p.id} className="admin-card p-5 space-y-4">
-            <div className="flex justify-between items-start gap-3">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-11 h-11 rounded-full bg-[#EFFAF3] border border-[#CFEBD9] text-[#006B39] font-extrabold flex items-center justify-center shrink-0">
-                  {p.name.charAt(0).toUpperCase()}
-                </div>
-                <div className="min-w-0">
-                  <h3 className="font-extrabold text-[#161616] text-base truncate">{p.name}</h3>
-                  <p className="text-xs text-[#525252] tabular-nums">{p.phone}</p>
-                </div>
-              </div>
-              <span
-                className={`px-2.5 py-1 rounded-full text-[11px] font-bold uppercase ${
-                  p.deliveryProfile?.isOnline
-                    ? 'bg-[#EFFAF3] text-[#006B39]'
-                    : 'bg-[#F3F5F7] text-[#737373]'
-                }`}
+          <div className="admin-card p-6 overflow-x-auto">
+            <div className="flex flex-wrap justify-between items-center gap-3 mb-4">
+              <h3 className="text-base font-extrabold text-[#161616]">Commission Ledger</h3>
+              <button
+                type="button"
+                onClick={() => void handleBulkCredit()}
+                className="admin-btn-primary"
               >
-                {p.deliveryProfile?.isOnline ? 'Online' : 'Offline'}
-              </span>
+                Credit All Pending
+              </button>
             </div>
-            <div className="grid grid-cols-2 gap-3 text-xs bg-[#F7F8FA] border border-[#E8E8E8] p-3.5 rounded-xl">
-              <div>
-                <p className="text-[#737373] font-medium">Vehicle</p>
-                <p className="font-bold text-[#161616] mt-0.5">
-                  {p.deliveryProfile?.vehicleType || 'N/A'}
-                </p>
-              </div>
-              <div>
-                <p className="text-[#737373] font-medium">Commission</p>
-                <p className="font-bold text-[#161616] mt-0.5 tabular-nums">
-                  {Math.round((p.deliveryProfile?.commissionRate ?? 0.15) * 100)}%
-                </p>
-              </div>
-              <div>
-                <p className="text-[#737373] font-medium">Wallet</p>
-                <p className="font-extrabold text-[#008749] mt-0.5 tabular-nums">
-                  ₹{((p.deliveryProfile?.walletBalancePaise ?? 0) / 100).toFixed(0)}
-                </p>
-              </div>
-              <div>
-                <p className="text-[#737373] font-medium">Deliveries</p>
-                <p className="font-bold text-[#161616] mt-0.5 tabular-nums">
-                  {p.deliveryProfile?.totalOrders ?? 0}
-                </p>
-              </div>
-            </div>
-            <Link
-              href={`/admin/delivery-partners/${p.id}`}
-              className="admin-btn-secondary w-full"
-            >
-              <span>View Details & Commissions</span>
-              <ExternalLink size={14} />
-            </Link>
+            <table className="w-full text-left border-collapse text-sm">
+              <thead className="bg-[#F7F8FA] border-b border-[#E8E8E8] text-[11px] font-bold uppercase tracking-wider text-[#525252]">
+                <tr>
+                  <th className="p-3.5">Order</th>
+                  <th className="p-3.5">Order Value</th>
+                  <th className="p-3.5">Rate</th>
+                  <th className="p-3.5">Commission</th>
+                  <th className="p-3.5">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E8E8E8]">
+                {commissions.map((c) => (
+                  <tr key={c.id} className="hover:bg-[#F7F8FA]/70">
+                    <td className="p-3.5 font-bold text-[#161616]">{c.orderNumber || c.orderId}</td>
+                    <td className="p-3.5 tabular-nums">₹{c.orderValue}</td>
+                    <td className="p-3.5 tabular-nums">{Math.round(c.commissionRate * 100)}%</td>
+                    <td className="p-3.5 font-extrabold text-[#008749] tabular-nums">
+                      ₹{c.commissionAmount}
+                    </td>
+                    <td className="p-3.5">
+                      <span
+                        className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold uppercase ${
+                          c.status === 'CREDITED'
+                            ? 'bg-[#EFFAF3] text-[#006B39]'
+                            : 'bg-[#FFFBE6] text-[#8A6D00]'
+                        }`}
+                      >
+                        {c.status}
+                      </span>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
-        ))}
-      </div>
+        </div>
+      )}
     </AdminShell>
   );
 }

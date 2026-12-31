@@ -1,16 +1,14 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
-import { Package, Search } from 'lucide-react';
+import { useParams, useRouter } from 'next/navigation';
+import { ArrowLeft, Download } from 'lucide-react';
 import toast from 'react-hot-toast';
-import { customerApi, getProductImageUrl } from '@/lib/api';
+import { API_URL, customerApi, getProductImageUrl, webTokenStorage } from '@/lib/api';
 import { useStore } from '@/providers/StoreProvider';
+import { formatFullAddress } from '@/components/checkout/AddressDrawer';
 import type { OrderDto, ReorderCheckResultDto } from '@/shared/types';
-
-type OrderFilterTab = 'All' | 'Active' | 'Delivered' | 'Cancelled' | 'Refunded';
-const TABS: OrderFilterTab[] = ['All', 'Active', 'Delivered', 'Cancelled', 'Refunded'];
 
 const ACTIVE_SET = new Set([
   'PLACED',
@@ -24,80 +22,75 @@ const ACTIVE_SET = new Set([
   'ASSIGNMENT_FAILED',
 ]);
 
-function getStatusDisplay(order: OrderDto & { hasRefund?: boolean }) {
-  if (order.hasRefund || order.refundStatus === 'INITIATED' || order.refundStatus === 'COMPLETED') {
-    return { label: 'Refunded', cls: 'bg-[#FFF3E6] text-[#FF6B00]' };
-  }
-  if (order.status === 'DELIVERED') {
-    return { label: 'Delivered', cls: 'bg-[#EFFAF3] text-[#006B39]' };
-  }
-  if (order.status === 'CANCELLED') {
-    return { label: 'Cancelled', cls: 'bg-[#F7F8FA] text-[#DC2626]' };
-  }
-  return { label: 'Active', cls: 'bg-[#FFD600] text-[#161616]' };
-}
-
-export default function OrdersPage() {
+export default function OrderDetailsPage() {
+  const { orderId } = useParams<{ orderId: string }>();
   const router = useRouter();
   const { addToCart } = useStore();
-  const [orders, setOrders] = useState<Array<OrderDto & { hasRefund?: boolean }>>([]);
-  const [filter, setFilter] = useState<OrderFilterTab>('All');
-  const [search, setSearch] = useState('');
-  const [page, setPage] = useState(1);
-  const [hasMore, setHasMore] = useState(false);
-  const [total, setTotal] = useState(0);
+  const [order, setOrder] = useState<OrderDto | null>(null);
   const [loading, setLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [reorderingId, setReorderingId] = useState<string | null>(null);
-
-  const loadOrders = useCallback(
-    async (nextPage: number, append: boolean, nextFilter: OrderFilterTab, q: string) => {
-      if (append) setLoadingMore(true);
-      else setLoading(true);
-      try {
-        const params = new URLSearchParams({
-          filter: nextFilter,
-          page: String(nextPage),
-          limit: '10',
-        });
-        if (q.trim()) params.set('q', q.trim());
-        const res = await customerApi.get<{
-          success: true;
-          orders: Array<OrderDto & { hasRefund?: boolean }>;
-          total: number;
-          hasMore: boolean;
-        }>(`/account/orders?${params.toString()}`);
-        setOrders((prev) => (append ? [...prev, ...(res.orders ?? [])] : res.orders ?? []));
-        setTotal(res.total ?? 0);
-        setHasMore(Boolean(res.hasMore));
-        setPage(nextPage);
-      } catch (err) {
-        toast.error((err as Error).message || 'Failed to load orders');
-      } finally {
-        setLoading(false);
-        setLoadingMore(false);
-      }
-    },
-    [],
-  );
+  const [downloading, setDownloading] = useState(false);
+  const [reordering, setReordering] = useState(false);
 
   useEffect(() => {
-    const t = setTimeout(() => {
-      void loadOrders(1, false, filter, search);
-    }, 200);
-    return () => clearTimeout(t);
-  }, [filter, search, loadOrders]);
+    let cancelled = false;
+    setLoading(true);
+    customerApi
+      .get<{ success: true; order: OrderDto }>(`/orders/${orderId}`)
+      .then((res) => {
+        if (!cancelled) setOrder(res.order);
+      })
+      .catch((err) => {
+        if (!cancelled) toast.error((err as Error).message || 'Order not found');
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [orderId]);
 
-  const handleReorder = async (orderId: string) => {
-    setReorderingId(orderId);
+  const handleDownloadInvoice = async () => {
+    if (!order) return;
+    setDownloading(true);
+    try {
+      const token = webTokenStorage.getAccessToken();
+      const resp = await fetch(`${API_URL}/orders/${order.id}/invoice`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+        credentials: 'include',
+      });
+      if (!resp.ok) {
+        const text = await resp.text().catch(() => '');
+        throw new Error(text || 'Failed to download invoice');
+      }
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `INV-${order.orderNumber.replace(/^SWP-?/i, '')}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      toast.success('Invoice downloaded');
+    } catch (err) {
+      toast.error((err as Error).message || 'Could not download invoice');
+    } finally {
+      setDownloading(false);
+    }
+  };
+
+  const handleReorderAll = async () => {
+    if (!order) return;
+    setReordering(true);
     try {
       const res = await customerApi.post<{ success: true } & ReorderCheckResultDto>(
-        `/orders/${orderId}/reorder-check`,
+        `/orders/${order.id}/reorder-check`,
         {},
       );
       const eligible = res.items.filter((i) => i.available && i.eligibleQty > 0);
       if (eligible.length === 0) {
-        toast.error('None of the items in this order are currently available.');
+        toast.error('None of these items are currently in stock.');
         return;
       }
       for (const it of eligible) {
@@ -116,223 +109,302 @@ export default function OrdersPage() {
           });
         }
       }
-      const notes: string[] = [];
-      if (res.unavailableCount > 0) notes.push(`${res.unavailableCount} item(s) unavailable`);
-      if (res.priceChangedCount > 0) notes.push(`${res.priceChangedCount} price change(s)`);
-      if (res.deliveryServiceable === false) {
-        notes.push(res.deliveryReason || 'Check delivery address availability');
-      }
       toast.success(
-        notes.length > 0
-          ? `Added available items to cart (${notes.join(' • ')})`
-          : 'Eligible items added to your cart',
+        res.unavailableCount > 0 || res.priceChangedCount > 0
+          ? `Added available items (${res.unavailableCount} unavailable, ${res.priceChangedCount} price change)`
+          : 'All items added to cart',
       );
       router.push('/cart');
     } catch (err) {
-      toast.error((err as Error).message || 'Unable to reorder right now');
+      toast.error((err as Error).message || 'Reorder failed');
     } finally {
-      setReorderingId(null);
+      setReordering(false);
     }
   };
 
+  if (loading) {
+    return (
+      <div className="max-w-[1320px] mx-auto px-4 lg:px-6 py-8">
+        <div className="bg-white border border-[#E8E8E8] rounded-[12px] p-8 h-64 animate-pulse" />
+      </div>
+    );
+  }
+
+  if (!order) {
+    return (
+      <div className="max-w-[1320px] mx-auto px-4 lg:px-6 py-12 text-center">
+        <p className="text-[16px] font-semibold text-[#161616]">Order not found</p>
+        <Link href="/orders" className="inline-block mt-3 text-sm font-semibold text-[#008749] hover:underline">
+          Back to My Orders
+        </Link>
+      </div>
+    );
+  }
+
+  const isActive = ACTIVE_SET.has(order.status);
+  const deliveredDurationMin =
+    order.deliveredAt && order.createdAt
+      ? Math.max(
+          1,
+          Math.round(
+            (new Date(order.deliveredAt).getTime() - new Date(order.createdAt).getTime()) / 60000,
+          ),
+        )
+      : null;
+
+  const payMethodLabel =
+    order.payment?.method === 'COD'
+      ? 'Cash on Delivery'
+      : order.payment?.method === 'WALLET'
+        ? 'Wallet'
+        : 'Online Payment';
+  const safeRef = order.payment?.gatewayPaymentId
+    ? `••••${order.payment.gatewayPaymentId.slice(-8)}`
+    : null;
+
+  const badgeText =
+    order.status === 'DELIVERED'
+      ? deliveredDurationMin
+        ? `Delivered in ${deliveredDurationMin} mins`
+        : 'Delivered'
+      : order.status === 'CANCELLED'
+        ? 'Cancelled'
+        : order.status.replace(/_/g, ' ');
+
+  const badgeCls =
+    order.status === 'DELIVERED'
+      ? 'bg-[#EFFAF3] text-[#006B39]'
+      : order.status === 'CANCELLED'
+        ? 'bg-[#FEF2F2] text-[#DC2626]'
+        : 'bg-[#FFD600] text-[#161616]';
+
   return (
-    <div className="flex flex-col gap-4">
-      {/* Title & Search Bar */}
-      <div className="bg-white border border-[#E8E8E8] rounded-[12px] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h1 className="text-[28px] leading-[36px] tracking-[-0.3px] font-bold text-[#161616]">
-            My Orders
-          </h1>
-          <p className="text-[12px] text-[#737373] mt-0.5 tabular-nums">
-            {total} {total === 1 ? 'order' : 'orders'}
-          </p>
-        </div>
-        <div className="relative w-full sm:w-72">
-          <Search
-            size={16}
-            className="text-[#737373] absolute left-3 top-1/2 -translate-y-1/2"
-            aria-hidden="true"
-          />
-          <input
-            type="search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search by Order ID, product or brand…"
-            className="w-full pl-9 pr-3.5 py-2 bg-[#F7F8FA] border border-[#E8E8E8] rounded-[10px] text-[14px] focus:outline-none focus:border-[#008749]"
-          />
-        </div>
-      </div>
-
-      {/* Filter Pills */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
-        {TABS.map((t) => {
-          const active = filter === t;
-          return (
-            <button
-              key={t}
-              type="button"
-              onClick={() => setFilter(t)}
-              className={`px-4 py-2 rounded-full text-[14px] font-semibold shrink-0 cursor-pointer transition-colors ${
-                active
-                  ? 'bg-[#008749] text-white'
-                  : 'bg-white border border-[#E8E8E8] text-[#525252] hover:border-[#008749]'
-              }`}
-            >
-              {t === 'All' ? 'All Orders' : t}
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Order Cards */}
-      {loading ? (
-        <div className="flex flex-col gap-3">
-          {[1, 2, 3].map((i) => (
-            <div
-              key={i}
-              className="bg-white border border-[#E8E8E8] rounded-[12px] p-5 h-36 animate-pulse"
-            />
-          ))}
-        </div>
-      ) : orders.length === 0 ? (
-        <div className="bg-white border border-[#E8E8E8] rounded-[12px] p-10 text-center flex flex-col items-center gap-2">
-          <Package size={36} className="text-[#008749]/50" />
-          <p className="text-[16px] font-semibold text-[#161616]">No matching orders found</p>
-          <p className="text-[13px] text-[#737373]">
-            {search ? 'Try clearing your search or switching tabs.' : 'Your placed orders will appear here.'}
-          </p>
-          {!search && (
+    <div className="min-h-screen bg-[#F7F8FA] flex flex-col">
+      {/* Sub-header matching code(7).html */}
+      <div className="sticky top-0 z-30 bg-white border-b border-[#E8E8E8]">
+        <div className="max-w-[1320px] mx-auto px-4 lg:px-6 h-16 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
             <Link
-              href="/"
-              className="mt-2 px-5 py-2.5 bg-[#008749] text-white rounded-[10px] text-[14px] font-semibold hover:bg-[#006B39]"
+              href="/orders"
+              aria-label="Back to orders"
+              className="w-9 h-9 rounded-[10px] border border-[#E8E8E8] flex items-center justify-center text-[#161616] hover:bg-[#F7F8FA] shrink-0"
             >
-              Start Shopping
+              <ArrowLeft size={18} />
             </Link>
-          )}
+            <span className="text-[16px] font-semibold text-[#161616] tabular-nums truncate">
+              Order #{order.orderNumber}
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={downloading}
+            onClick={() => void handleDownloadInvoice()}
+            className="px-4 py-2 border border-[#008749] text-[#006B39] rounded-[10px] text-[14px] font-semibold hover:bg-[#EFFAF3] flex items-center gap-1.5 cursor-pointer disabled:opacity-60 shrink-0"
+          >
+            <Download size={15} />
+            <span>{downloading ? 'Preparing…' : 'Download Invoice'}</span>
+          </button>
         </div>
-      ) : (
-        <div className="flex flex-col gap-3">
-          {orders.map((order) => {
-            const badge = getStatusDisplay(order);
-            const isActive = ACTIVE_SET.has(order.status);
-            const isRefunded = badge.label === 'Refunded';
-            const totalItems = order.items.reduce((s, i) => s + i.quantity, 0);
-            const namesSummary = order.items
-              .slice(0, 3)
-              .map((i) => i.productName)
-              .join(', ');
-            const thumbs = order.items.slice(0, 3);
-            const payLabel =
-              order.payment?.method === 'COD'
-                ? 'Cash on Delivery'
-                : order.payment?.method === 'WALLET'
-                  ? 'Wallet'
-                  : 'Online Payment';
+      </div>
 
-            return (
-              <article
-                key={order.id}
-                className="bg-white border border-[#E8E8E8] rounded-[12px] p-5 flex flex-col gap-4"
+      {/* Main 8/4 Split */}
+      <main className="flex-1 max-w-[1320px] w-full mx-auto px-4 lg:px-6 py-6 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <div className="lg:col-span-8 flex flex-col gap-4">
+          {/* Status Summary Card */}
+          <section className="bg-white border border-[#E8E8E8] rounded-[12px] p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div>
+              <span className={`inline-block px-2.5 py-1 rounded-full text-[12px] font-bold ${badgeCls}`}>
+                {badgeText}
+              </span>
+              <h1 className="text-[28px] leading-[36px] tracking-[-0.3px] font-bold text-[#161616] mt-1.5 tabular-nums">
+                Order #{order.orderNumber}
+              </h1>
+              <p className="text-[12px] text-[#737373] mt-0.5">
+                Placed on{' '}
+                {new Date(order.createdAt).toLocaleString('en-IN', {
+                  day: '2-digit',
+                  month: 'short',
+                  year: 'numeric',
+                  hour: 'numeric',
+                  minute: '2-digit',
+                })}
+                {order.deliveredAt
+                  ? ` • Delivered at ${new Date(order.deliveredAt).toLocaleTimeString('en-IN', {
+                      hour: 'numeric',
+                      minute: '2-digit',
+                    })}`
+                  : ''}
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-2 shrink-0">
+              {isActive && (
+                <Link
+                  href={`/track/${order.id}`}
+                  className="px-5 py-2.5 bg-[#FFD600] text-[#161616] rounded-[10px] text-[14px] font-semibold hover:brightness-95"
+                >
+                  Track Order
+                </Link>
+              )}
+              <button
+                type="button"
+                disabled={reordering}
+                onClick={() => void handleReorderAll()}
+                className="px-5 py-2.5 bg-[#008749] hover:bg-[#006B39] text-white rounded-[10px] text-[14px] font-semibold cursor-pointer disabled:opacity-60"
               >
-                <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E8E8E8]">
-                  <div>
-                    <span className="text-[14px] font-semibold text-[#161616] tabular-nums">
-                      #{order.orderNumber}
-                    </span>
-                    <span className="text-[12px] text-[#737373] ml-2">
-                      {new Date(order.createdAt).toLocaleString('en-IN', {
-                        day: '2-digit',
-                        month: 'short',
-                        year: 'numeric',
-                        hour: 'numeric',
-                        minute: '2-digit',
-                      })}
-                    </span>
-                  </div>
-                  <span className={`px-3 py-1 rounded-full text-[12px] font-bold ${badge.cls}`}>
-                    {badge.label}
-                  </span>
-                </div>
+                {reordering ? 'Checking…' : 'Reorder All'}
+              </button>
+            </div>
+          </section>
 
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          {/* Ordered Items */}
+          <section className="bg-white border border-[#E8E8E8] rounded-[12px] p-5">
+            <h2 className="text-[16px] font-semibold text-[#161616] mb-3">
+              Ordered Items ({order.items.length})
+            </h2>
+            <div className="divide-y divide-[#E8E8E8]">
+              {order.items.map((item) => (
+                <div key={item.id} className="py-3 flex items-center justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0">
-                    <div className="flex -space-x-2 shrink-0">
-                      {thumbs.map((it) => (
-                        <img
-                          key={it.id}
-                          src={getProductImageUrl(it.productImage)}
-                          alt={it.productName}
-                          className="w-12 h-12 rounded-[6px] object-cover border border-[#E8E8E8] bg-[#F7F8FA]"
-                        />
-                      ))}
-                    </div>
+                    <img
+                      src={getProductImageUrl(item.productImage)}
+                      alt={item.productName}
+                      className="w-12 h-12 rounded-[6px] object-cover bg-[#F7F8FA] border border-[#E8E8E8] shrink-0"
+                    />
                     <div className="min-w-0">
                       <p className="text-[14px] font-semibold text-[#161616] truncate">
-                        {namesSummary}
-                        {order.items.length > 3 ? ` +${order.items.length - 3} more` : ''}
+                        {item.productName}
                       </p>
-                      <p className="text-[12px] text-[#737373] tabular-nums mt-0.5">
-                        {totalItems} {totalItems === 1 ? 'item' : 'items'} • ₹
-                        {order.totalAmount.toFixed(order.totalAmount % 1 === 0 ? 0 : 2)} •{' '}
-                        {payLabel}
-                        {isActive && order.estimatedDeliveryMinutes
-                          ? ` • Est. ${order.estimatedDeliveryMinutes} mins`
-                          : ''}
+                      <p className="text-[12px] text-[#737373] tabular-nums">
+                        {item.variantLabel ? `${item.variantLabel} × ` : 'Qty '}
+                        {item.quantity} • ₹{item.unitPrice.toFixed(item.unitPrice % 1 === 0 ? 0 : 2)} each
                       </p>
                     </div>
                   </div>
-
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    {isActive && (
-                      <Link
-                        href={`/track/${order.id}`}
-                        className="px-4 py-2 bg-[#008749] hover:bg-[#006B39] text-white rounded-[10px] text-[14px] font-semibold"
-                      >
-                        Track Order
-                      </Link>
-                    )}
-                    {!isActive && (order.status === 'DELIVERED' || order.status === 'CANCELLED') && (
-                      <button
-                        type="button"
-                        disabled={reorderingId === order.id}
-                        onClick={() => void handleReorder(order.id)}
-                        className="px-4 py-2 bg-[#008749] hover:bg-[#006B39] text-white rounded-[10px] text-[14px] font-semibold cursor-pointer disabled:opacity-60"
-                      >
-                        {reorderingId === order.id ? 'Checking…' : 'Reorder'}
-                      </button>
-                    )}
-                    {isRefunded && (
-                      <Link
-                        href="/account/returns"
-                        className="px-4 py-2 border border-[#008749] text-[#006B39] rounded-[10px] text-[14px] font-semibold hover:bg-[#EFFAF3]"
-                      >
-                        Track Refund
-                      </Link>
-                    )}
-                    <Link
-                      href={`/orders/${order.id}`}
-                      className="px-4 py-2 border border-[#E8E8E8] hover:border-[#008749] rounded-[10px] text-[14px] font-semibold text-[#161616]"
-                    >
-                      View Details
-                    </Link>
-                  </div>
+                  <span className="text-[14px] font-semibold text-[#161616] tabular-nums shrink-0">
+                    ₹{(item.lineTotalPaise / 100).toFixed((item.lineTotalPaise / 100) % 1 === 0 ? 0 : 2)}
+                  </span>
                 </div>
-              </article>
-            );
-          })}
+              ))}
+            </div>
+          </section>
 
-          {hasMore && (
-            <button
-              type="button"
-              disabled={loadingMore}
-              onClick={() => void loadOrders(page + 1, true, filter, search)}
-              className="self-center px-6 py-2.5 bg-white border border-[#008749] text-[#006B39] rounded-[10px] text-[14px] font-semibold hover:bg-[#EFFAF3] cursor-pointer disabled:opacity-60"
+          {/* Action Links */}
+          <section className="bg-white border border-[#E8E8E8] rounded-[12px] p-5 flex flex-wrap gap-3">
+            {order.status === 'DELIVERED' && (
+              <Link
+                href={`/account/returns?orderId=${encodeURIComponent(order.id)}`}
+                className="px-4 py-2 border border-[#E8E8E8] hover:border-[#008749] rounded-[10px] text-[14px] font-semibold text-[#161616]"
+              >
+                Request Refund / Return
+              </Link>
+            )}
+            <Link
+              href={`/account/support?orderId=${encodeURIComponent(order.id)}`}
+              className="px-4 py-2 border border-[#E8E8E8] hover:border-[#008749] rounded-[10px] text-[14px] font-semibold text-[#161616]"
             >
-              {loadingMore ? 'Loading…' : 'Load More Orders'}
-            </button>
-          )}
+              Report an Issue
+            </Link>
+          </section>
         </div>
-      )}
+
+        {/* Right Sidebar */}
+        <aside className="lg:col-span-4 flex flex-col gap-4">
+          <div className="bg-white border border-[#E8E8E8] rounded-[12px] p-5">
+            <h2 className="text-[16px] font-semibold text-[#161616] mb-2">Delivery Address</h2>
+            <p className="text-[14px] font-semibold text-[#161616]">
+              {order.addressSnapshot.recipientName || order.customer?.name || 'Customer'}
+              {order.addressSnapshot.phone ? ` • ${order.addressSnapshot.phone}` : ''}
+            </p>
+            <p className="text-[14px] text-[#525252] mt-1 leading-relaxed">
+              {formatFullAddress({ ...order.addressSnapshot, label: order.addressSnapshot.label ?? undefined })}
+            </p>
+            {(order.deliveryInstructions?.length || order.deliveryNote) && (
+              <div className="mt-3 pt-3 border-t border-[#E8E8E8]">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-[#737373]">
+                  Delivery Instructions
+                </p>
+                {order.deliveryInstructions && order.deliveryInstructions.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5 mt-1.5">
+                    {order.deliveryInstructions.map((ins) => (
+                      <span
+                        key={ins}
+                        className="px-2 py-0.5 rounded-[6px] bg-[#EFFAF3] text-[#006B39] text-[11px] font-semibold"
+                      >
+                        {ins}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                {order.deliveryNote && (
+                  <p className="text-[12px] text-[#525252] mt-1.5 italic">
+                    &ldquo;{order.deliveryNote}&rdquo;
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="bg-white border border-[#E8E8E8] rounded-[12px] p-5 flex flex-col gap-2 text-[14px]">
+            <h2 className="text-[16px] font-semibold text-[#161616] mb-1">Payment Summary</h2>
+            <div className="flex justify-between text-[#525252]">
+              <span>Item Total</span>
+              <span className="tabular-nums">₹{order.subtotal.toFixed(order.subtotal % 1 === 0 ? 0 : 2)}</span>
+            </div>
+            {(order.productDiscountAmount ?? 0) > 0 && (
+              <div className="flex justify-between text-[#006B39]">
+                <span>Product Discount</span>
+                <span className="tabular-nums">− ₹{order.productDiscountAmount!.toFixed(2)}</span>
+              </div>
+            )}
+            {order.discountAmount > 0 && (
+              <div className="flex justify-between text-[#006B39]">
+                <span>Coupon Discount{order.couponCode ? ` (${order.couponCode})` : ''}</span>
+                <span className="tabular-nums">− ₹{order.discountAmount.toFixed(2)}</span>
+              </div>
+            )}
+            {(order.handlingFee ?? 0) > 0 && (
+              <div className="flex justify-between text-[#525252]">
+                <span>Handling Charge</span>
+                <span className="tabular-nums">₹{order.handlingFee!.toFixed(2)}</span>
+              </div>
+            )}
+            {(order.platformFee ?? 0) > 0 && (
+              <div className="flex justify-between text-[#525252]">
+                <span>Platform Fee</span>
+                <span className="tabular-nums">₹{order.platformFee!.toFixed(2)}</span>
+              </div>
+            )}
+            <div className="flex justify-between text-[#525252]">
+              <span>Delivery Fee</span>
+              {order.deliveryCharge === 0 ? (
+                <span className="text-[#008749] font-semibold">FREE</span>
+              ) : (
+                <span className="tabular-nums">₹{order.deliveryCharge.toFixed(2)}</span>
+              )}
+            </div>
+            {order.taxAmount > 0 && (
+              <div className="flex justify-between text-[#525252]">
+                <span>Taxes</span>
+                <span className="tabular-nums">₹{order.taxAmount.toFixed(2)}</span>
+              </div>
+            )}
+            <div className="flex justify-between pt-2.5 mt-1 border-t border-[#E8E8E8] text-[16px] font-semibold text-[#161616]">
+              <span>Grand Total</span>
+              <span className="tabular-nums">₹{order.totalAmount.toFixed(order.totalAmount % 1 === 0 ? 0 : 2)}</span>
+            </div>
+            <p className="text-[12px] text-[#737373] mt-1">
+              {payMethodLabel} • {order.payment?.status || 'PENDING'}
+              {safeRef ? ` (Ref: ${safeRef})` : ''}
+            </p>
+            {order.refundStatus && order.refundStatus !== 'NOT_APPLICABLE' && (
+              <div className="mt-2 p-2.5 rounded-[10px] bg-[#FFF3E6] text-[#FF6B00] text-[12px] font-semibold">
+                Refund status: {order.refundStatus.replace(/_/g, ' ')}
+                {order.refundReference ? ` • Ref: ${order.refundReference}` : ''}
+              </div>
+            )}
+          </div>
+        </aside>
+      </main>
     </div>
   );
 }
