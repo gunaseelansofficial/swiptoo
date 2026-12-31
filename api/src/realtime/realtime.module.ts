@@ -30,12 +30,9 @@ interface SocketUserData {
   name: string;
 }
 
-@WebSocketGateway({
-  cors: {
-    origin: true,
-    credentials: true,
-  },
-})
+// CORS origin allowlist and WebSocket handshake origin validation are enforced
+// centrally by RestrictedCorsIoAdapter in src/main.ts using EnvService.corsOrigins.
+@WebSocketGateway()
 @Injectable()
 export class RealtimeGateway
   implements OnGatewayInit, OnGatewayConnection, OnGatewayDisconnect
@@ -264,7 +261,18 @@ export class RealtimeGateway
   ) {
     const user = this.getAuthenticatedUser(client);
     if (!user || user.role !== USER_ROLES.DELIVERY_PARTNER) return { ok: false };
-    if (typeof payload?.lat !== 'number' || typeof payload?.lng !== 'number') return { ok: false };
+    if (
+      typeof payload?.lat !== 'number' ||
+      typeof payload?.lng !== 'number' ||
+      !Number.isFinite(payload.lat) ||
+      !Number.isFinite(payload.lng) ||
+      payload.lat < -90 ||
+      payload.lat > 90 ||
+      payload.lng < -180 ||
+      payload.lng > 180
+    ) {
+      return { ok: false };
+    }
 
     const now = new Date();
     await this.prisma.deliveryPartnerProfile.updateMany({

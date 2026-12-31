@@ -20,11 +20,21 @@ export const apiEnvSchema = z.object({
   LOCAL_UPLOAD_DIR: z.string().default('uploads'),
   PUBLIC_API_BASE_URL: z.string().default('http://localhost:4000'),
   S3_BUCKET: z.string().optional().default(''),
-  S3_REGION: z.string().default('ap-south-1'),
+  S3_REGION: z.string().default('eu-north-1'),
   S3_ENDPOINT: z.string().optional().default(''),
   S3_ACCESS_KEY_ID: z.string().optional().default(''),
   S3_SECRET_ACCESS_KEY: z.string().optional().default(''),
   S3_PUBLIC_BASE_URL: z.string().optional().default(''),
+  // Swagger docs (disabled by default in production; set SWAGGER_ENABLED=true explicitly to override)
+  SWAGGER_ENABLED: z
+    .union([z.boolean(), z.string()])
+    .optional()
+    .transform((v) => {
+      if (v === undefined || v === '') return undefined;
+      return v === true || v === 'true';
+    }),
+  // Public coupons allowlist for storefront /offers
+  STOREFRONT_COUPONS: z.string().optional().default(''),
   // OTP HMAC secret (defaults to JWT_SECRET in code if unset)
   OTP_HMAC_SECRET: z.string().optional().default(''),
   // SMS Provider Config (server-side only)
@@ -66,7 +76,52 @@ export const apiEnvSchema = z.object({
 export type ApiEnvConfig = z.infer<typeof apiEnvSchema>;
 
 export function parseApiEnv(env: Record<string, string | undefined>): ApiEnvConfig {
-  const parsed = apiEnvSchema.safeParse(env);
+  const parsed = apiEnvSchema
+    .superRefine((data, ctx) => {
+      if (data.STORAGE_DRIVER === 's3') {
+        if (!data.S3_BUCKET?.trim()) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['S3_BUCKET'],
+            message: 'S3_BUCKET is required when STORAGE_DRIVER=s3',
+          });
+        }
+        if (!data.S3_REGION?.trim()) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['S3_REGION'],
+            message: 'S3_REGION is required when STORAGE_DRIVER=s3',
+          });
+        }
+      }
+      const hasKey = Boolean(data.S3_ACCESS_KEY_ID?.trim());
+      const hasSecret = Boolean(data.S3_SECRET_ACCESS_KEY?.trim());
+      if (hasKey !== hasSecret) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: [hasKey ? 'S3_SECRET_ACCESS_KEY' : 'S3_ACCESS_KEY_ID'],
+          message:
+            'Both S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY must be provided together, or both omitted to use IAM role credentials',
+        });
+      }
+      if (data.NODE_ENV === 'production') {
+        const otpSecret = (data.OTP_HMAC_SECRET || '').trim();
+        if (otpSecret.length < 16) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['OTP_HMAC_SECRET'],
+            message: 'OTP_HMAC_SECRET must be at least 16 characters in production',
+          });
+        } else if (otpSecret === data.JWT_SECRET) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            path: ['OTP_HMAC_SECRET'],
+            message: 'OTP_HMAC_SECRET must be distinct from JWT_SECRET in production',
+          });
+        }
+      }
+    })
+    .safeParse(env);
   if (!parsed.success) {
     const details = parsed.error.issues
       .map((issue) => `${issue.path.join('.')}: ${issue.message}`)

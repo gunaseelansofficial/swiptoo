@@ -18,6 +18,7 @@ import {
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { Throttle } from '@nestjs/throttler';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { Response } from 'express';
 import * as crypto from 'node:crypto';
@@ -25,7 +26,16 @@ import * as multer from 'multer';
 import PDFDocument from 'pdfkit';
 import { z } from 'zod';
 import { USER_ROLES } from '../shared/constants';
-import { OrderStatus, PaymentMethod, PaymentStatus, UserRole } from '../shared/database';
+import {
+  OrderStatus,
+  PaymentMethod,
+  PaymentStatus,
+  UserRole,
+  type ReturnRequest,
+  type ReturnRequestItem,
+  type SupportTicket,
+  type SupportTicketMessage,
+} from '../shared/database';
 import type {
   BusinessSettingsDto,
   NotificationTemplateDto,
@@ -978,7 +988,14 @@ export class AccountService {
 
   // ---- Support Tickets (Internal notes strictly hidden from customers!) ----
 
-  private serializeTicket(row: any, includeInternal: boolean) {
+  private serializeTicket(
+    row: SupportTicket & {
+      customer?: { id: string; name: string; email?: string | null; phone?: string | null } | null;
+      assignedTo?: { id: string; name: string } | null;
+      messages?: SupportTicketMessage[];
+    },
+    includeInternal: boolean,
+  ) {
     return {
       id: row.id,
       ticketNumber: row.ticketNumber,
@@ -997,8 +1014,8 @@ export class AccountService {
       linkedReturnId: row.linkedReturnId,
       attachments: row.attachments ?? [],
       messages: (row.messages ?? [])
-        .filter((m: any) => includeInternal || !m.isInternal)
-        .map((m: any) => ({
+        .filter((m) => includeInternal || !m.isInternal)
+        .map((m) => ({
           id: m.id,
           ticketId: m.ticketId,
           senderId: m.senderId,
@@ -1196,7 +1213,12 @@ export class AccountService {
 
   // ---- Returns & Refunds (Partial qty, duplicate guard, server refund cap, no auto-restock!) ----
 
-  private serializeReturn(row: any) {
+  private serializeReturn(
+    row: ReturnRequest & {
+      customer?: { id: string; name: string; email?: string | null; phone?: string | null } | null;
+      items?: ReturnRequestItem[];
+    },
+  ) {
     return {
       id: row.id,
       requestNumber: row.requestNumber,
@@ -2055,6 +2077,8 @@ export class AccountController {
   // ---- Evidence / Attachment Upload ----
 
   @Post('account/upload')
+  @Roles(USER_ROLES.CUSTOMER, USER_ROLES.ADMIN)
+  @Throttle({ default: { limit: 10, ttl: 60_000 } })
   @UseInterceptors(
     FileInterceptor('image', {
       storage: multer.memoryStorage(),
@@ -2062,9 +2086,15 @@ export class AccountController {
       fileFilter: imageFileFilter,
     }),
   )
-  async uploadEvidence(@UploadedFile() file?: Express.Multer.File) {
+  async uploadEvidence(
+    @CurrentUser() user: AuthenticatedUser,
+    @UploadedFile() file?: Express.Multer.File,
+  ) {
     if (!file) throw new BadRequestException('Image file is required');
-    const path = await this.storage.saveImage(file);
+    const path = await this.storage.saveImage(file, {
+      scope: 'private',
+      folder: `evidence/${user.id}`,
+    });
     return { success: true, path, url: path };
   }
 

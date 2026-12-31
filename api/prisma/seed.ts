@@ -5,6 +5,11 @@ import { PrismaClient, UserRole, CouponDiscountType, OrderStatus, PaymentMethod,
 const prisma = new PrismaClient();
 
 async function main(): Promise<void> {
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error(
+      'Refusing to run demo seed script in NODE_ENV=production. Use a dedicated production bootstrap script instead.',
+    );
+  }
   console.log('Seeding SWIFTOO 2.0 PostgreSQL database...');
 
   const adminPasswordHash = await bcrypt.hash('Admin@123', 10);

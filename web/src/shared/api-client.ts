@@ -252,6 +252,9 @@ export function resolveMediaUrl(pathOrUrl: string | null | undefined, apiBaseUrl
     return pathOrUrl;
   }
   const base = apiBaseUrl.replace(/\/api\/v1\/?$/, '').replace(/\/$/, '');
+  if (pathOrUrl.startsWith('/api/v1/media/')) {
+    return `${base}${pathOrUrl}`;
+  }
   const clean = pathOrUrl.replace(/\\/g, '/').replace(/^\/+/, '');
   return clean.startsWith('uploads/') ? `${base}/${clean}` : `${base}/uploads/${clean}`;
 }

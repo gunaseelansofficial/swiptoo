@@ -9,7 +9,10 @@ import {
   Logger,
   Module,
   Post,
+  Req,
 } from '@nestjs/common';
+import type { RawBodyRequest } from '@nestjs/common';
+import type { Request } from 'express';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import * as crypto from 'node:crypto';
 import Razorpay from 'razorpay';
@@ -50,7 +53,7 @@ export class PaymentsService {
     return secret;
   }
 
-  private verifyHmacSha256(payload: string, signature: string, secret: string): boolean {
+  private verifyHmacSha256(payload: string | Buffer, signature: string, secret: string): boolean {
     const expected = crypto.createHmac('sha256', secret).update(payload).digest('hex');
     const expectedBuf = Buffer.from(expected, 'utf8');
     const providedBuf = Buffer.from(signature, 'utf8');
@@ -142,8 +145,11 @@ export class PaymentsService {
       if (paymentEntity.order_id && paymentEntity.order_id !== body.razorpayOrderId) {
         throw new BadRequestException('Razorpay order mismatch');
       }
-      if (paymentEntity.status === 'failed') {
-        throw new BadRequestException('Razorpay payment failed');
+      if (paymentEntity.currency && paymentEntity.currency !== 'INR') {
+        throw new BadRequestException('Invalid payment currency');
+      }
+      if (!['authorized', 'captured'].includes(String(paymentEntity.status))) {
+        throw new BadRequestException(`Razorpay payment is not completed (status: ${paymentEntity.status})`);
       }
     }
 
@@ -169,7 +175,12 @@ export class PaymentsService {
     };
   }
 
-  async handleWebhook(signature: string | undefined, payload: Record<string, unknown>) {
+  async handleWebhook(
+    signature: string | undefined,
+    rawBody: Buffer | undefined,
+    payload: Record<string, unknown>,
+    headerEventId?: string,
+  ) {
     const webhookSecret = this.envService.get('RAZORPAY_WEBHOOK_SECRET');
     if (!webhookSecret) {
       throw new BadRequestException('Razorpay webhook secret is not configured');
@@ -177,9 +188,11 @@ export class PaymentsService {
     if (!signature) {
       throw new BadRequestException('Missing Razorpay webhook signature');
     }
+    if (!rawBody || rawBody.length === 0) {
+      throw new BadRequestException('Missing raw webhook request body for signature verification');
+    }
 
-    const serialized = JSON.stringify(payload);
-    if (!this.verifyHmacSha256(serialized, signature, webhookSecret)) {
+    if (!this.verifyHmacSha256(rawBody, signature, webhookSecret)) {
       throw new BadRequestException('Invalid Razorpay webhook signature');
     }
 
@@ -189,7 +202,10 @@ export class PaymentsService {
       | undefined)?.entity as Record<string, unknown> | undefined;
     const paymentId = entity?.id ? String(entity.id) : null;
     const orderGatewayId = entity?.order_id ? String(entity.order_id) : null;
-    const eventKey = `${eventType}:${paymentId ?? orderGatewayId ?? crypto.randomUUID()}`;
+    const bodyHash = crypto.createHash('sha256').update(rawBody).digest('hex').slice(0, 16);
+    const eventKey = headerEventId
+      ? `rzp:${headerEventId}`
+      : `${eventType}:${paymentId ?? orderGatewayId ?? bodyHash}`;
 
     const existingEvent = await this.prisma.webhookEvent.findUnique({
       where: { eventId: eventKey },
@@ -198,32 +214,64 @@ export class PaymentsService {
       return { received: true, duplicate: true };
     }
 
-    await this.prisma.webhookEvent.create({
-      data: {
-        provider: 'razorpay',
-        eventId: eventKey,
-        eventType,
-        payload: payload as Prisma.InputJsonValue,
-      },
-    });
+    const paymentCurrency = entity?.currency ? String(entity.currency).toUpperCase() : null;
+    const paymentAmount = entity?.amount !== undefined ? Number(entity.amount) : null;
 
-    if (eventType === 'payment.captured' && orderGatewayId) {
-      await this.prisma.payment.updateMany({
-        where: { gatewayOrderId: orderGatewayId, status: { not: PaymentStatus.COMPLETED } },
-        data: {
-          status: PaymentStatus.COMPLETED,
-          gatewayPaymentId: paymentId,
-          verifiedAt: new Date(),
-        },
+    // Wrap webhook event recording + payment state update in a single transaction so a
+    // failed payment update rolls back the event row and permits Razorpay retries.
+    try {
+      await this.prisma.$transaction(async (tx) => {
+        await tx.webhookEvent.create({
+          data: {
+            provider: 'razorpay',
+            eventId: eventKey,
+            eventType,
+            payload: payload as Prisma.InputJsonValue,
+          },
+        });
+
+        if (eventType === 'payment.captured' && orderGatewayId) {
+          if (paymentCurrency && paymentCurrency !== 'INR') {
+            this.logger.warn(`Ignoring payment.captured with unexpected currency ${paymentCurrency}`);
+            return;
+          }
+          const payment = await tx.payment.findUnique({
+            where: { gatewayOrderId: orderGatewayId },
+          });
+          if (!payment) return;
+          if (paymentAmount !== null && Number.isFinite(paymentAmount) && paymentAmount !== payment.amountPaise) {
+            this.logger.warn(
+              `Ignoring payment.captured amount mismatch for ${orderGatewayId}: expected ${payment.amountPaise}, got ${paymentAmount}`,
+            );
+            return;
+          }
+          if (payment.status !== PaymentStatus.COMPLETED) {
+            await tx.payment.update({
+              where: { id: payment.id },
+              data: {
+                status: PaymentStatus.COMPLETED,
+                gatewayPaymentId: paymentId ?? payment.gatewayPaymentId,
+                verifiedAt: new Date(),
+              },
+            });
+          }
+        } else if (eventType === 'payment.failed' && orderGatewayId) {
+          // Only fail PENDING payments so out-of-order failure events never overwrite COMPLETED.
+          await tx.payment.updateMany({
+            where: { gatewayOrderId: orderGatewayId, status: PaymentStatus.PENDING },
+            data: {
+              status: PaymentStatus.FAILED,
+              gatewayPaymentId: paymentId,
+            },
+          });
+        }
+        // NOTE: payment.authorized is deliberately NOT treated as COMPLETED/captured.
       });
-    } else if (eventType === 'payment.failed' && orderGatewayId) {
-      await this.prisma.payment.updateMany({
-        where: { gatewayOrderId: orderGatewayId, status: PaymentStatus.PENDING },
-        data: {
-          status: PaymentStatus.FAILED,
-          gatewayPaymentId: paymentId,
-        },
-      });
+    } catch (err: unknown) {
+      if ((err as { code?: string })?.code === 'P2002') {
+        return { received: true, duplicate: true };
+      }
+      throw err;
     }
 
     this.logger.log(`Processed Razorpay webhook ${eventKey}`);
@@ -278,12 +326,14 @@ export class PaymentsController {
   @Public()
   @HttpCode(HttpStatus.OK)
   @Post('payments/webhook')
-  @ApiOperation({ summary: 'Razorpay webhook receiver with signature verification & idempotency' })
+  @ApiOperation({ summary: 'Razorpay webhook receiver with raw-body signature verification & idempotency' })
   async webhook(
     @Headers('x-razorpay-signature') signature: string | undefined,
+    @Headers('x-razorpay-event-id') eventId: string | undefined,
+    @Req() req: RawBodyRequest<Request>,
     @Body() payload: Record<string, unknown>,
   ) {
-    return this.paymentsService.handleWebhook(signature, payload);
+    return this.paymentsService.handleWebhook(signature, req.rawBody, payload, eventId);
   }
 }
 

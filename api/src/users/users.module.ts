@@ -1,5 +1,7 @@
 import {
+  BadRequestException,
   Body,
+  ConflictException,
   Controller,
   Delete,
   Get,
@@ -13,6 +15,7 @@ import {
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { addressSchema, updateProfileSchema } from '../shared/validation';
+import { normalizeIndianPhone } from '../auth/auth-utils';
 import { PrismaService } from '../prisma/prisma.module';
 import { CurrentUser, type AuthenticatedUser } from '../common/decorators/auth.decorators';
 import { ZodValidationPipe } from '../common/pipes/zod-validation.pipe';
@@ -36,14 +39,41 @@ export class UsersService {
   }
 
   async updateProfile(userId: string, data: { name?: string; phone?: string; avatar?: string }) {
-    await this.prisma.user.update({
+    const existing = await this.prisma.user.findUnique({
       where: { id: userId },
-      data: {
-        ...(data.name !== undefined ? { name: data.name } : {}),
-        ...(data.phone !== undefined ? { phone: data.phone } : {}),
-        ...(data.avatar !== undefined ? { avatar: data.avatar } : {}),
-      },
+      select: { id: true, phone: true },
     });
+    if (!existing) throw new NotFoundException('User not found');
+
+    let normalizedPhone: string | undefined;
+    let resetPhoneVerification = false;
+    if (data.phone !== undefined) {
+      const parsed = normalizeIndianPhone(data.phone);
+      if (!parsed) {
+        throw new BadRequestException('Please enter a valid 10-digit Indian mobile number.');
+      }
+      normalizedPhone = parsed;
+      if (parsed !== existing.phone) {
+        resetPhoneVerification = true;
+      }
+    }
+
+    try {
+      await this.prisma.user.update({
+        where: { id: userId },
+        data: {
+          ...(data.name !== undefined ? { name: data.name } : {}),
+          ...(normalizedPhone !== undefined ? { phone: normalizedPhone } : {}),
+          ...(resetPhoneVerification ? { phoneVerifiedAt: null } : {}),
+          ...(data.avatar !== undefined ? { avatar: data.avatar } : {}),
+        },
+      });
+    } catch (err: unknown) {
+      if ((err as { code?: string })?.code === 'P2002') {
+        throw new ConflictException('This mobile number is already linked to another account.');
+      }
+      throw err;
+    }
     return this.getProfile(userId);
   }
 

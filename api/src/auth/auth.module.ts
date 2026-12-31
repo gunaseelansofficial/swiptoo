@@ -154,8 +154,11 @@ export class AuthController {
   }
 
   private clearAuthCookies(res: Response): void {
-    res.clearCookie('swiftoo_access_token', { path: '/' });
-    res.clearCookie('swiftoo_refresh_token', { path: '/' });
+    const secure = this.envService.get('COOKIE_SECURE');
+    const sameSite = secure ? 'none' : 'lax';
+    const opts = { path: '/', httpOnly: true, secure, sameSite } as const;
+    res.clearCookie('swiftoo_access_token', opts);
+    res.clearCookie('swiftoo_refresh_token', opts);
   }
 
   @Public()

@@ -18,7 +18,7 @@ import {
   ORDER_TRANSITIONS,
   type OrderStatusType,
 } from '../shared/constants';
-import { OrderStatus, PaymentMethod, PaymentStatus, Prisma } from '../shared/database';
+import { OrderStatus, PaymentMethod, PaymentStatus } from '../shared/database';
 import { SOCKET_EVENTS } from '../shared/types';
 import { cancelOrderSchema, createOrderSchema, updateOrderStatusSchema } from '../shared/validation';
 import { PrismaService } from '../prisma/prisma.module';
@@ -50,6 +50,7 @@ export interface OrderPricingQuote {
   }>;
   couponId: string | null;
   couponCode: string | null;
+  couponMaxUses: number | null;
   subtotalPaise: number;
   productDiscountPaise: number;
   discountPaise: number;
@@ -191,6 +192,7 @@ export class OrdersService {
 
     let couponId: string | null = null;
     let couponCode: string | null = null;
+    let couponMaxUses: number | null = null;
     let discountPaise = 0;
 
     if (input.couponCode?.trim()) {
@@ -201,6 +203,7 @@ export class OrdersService {
       );
       couponId = couponResult.couponId;
       couponCode = couponResult.code;
+      couponMaxUses = couponResult.maxUses;
       discountPaise = couponResult.discountPaise;
     }
 
@@ -222,6 +225,7 @@ export class OrdersService {
       items: lineItems,
       couponId,
       couponCode,
+      couponMaxUses,
       subtotalPaise: totals.itemTotalPaise,
       productDiscountPaise: totals.productDiscountPaise,
       discountPaise: totals.couponDiscountPaise,
@@ -347,7 +351,9 @@ export class OrdersService {
         ? OrderStatus.PAYMENT_VERIFIED
         : OrderStatus.PLACED;
 
-    const created = await this.prisma.$transaction(async (tx) => {
+    let created;
+    try {
+      created = await this.prisma.$transaction(async (tx) => {
       // Atomic stock decrement guarded by stock >= quantity (variant-aware)
       for (const item of quote.items) {
         if (item.variantId) {
@@ -398,10 +404,21 @@ export class OrdersService {
       }
 
       if (quote.couponId) {
-        await tx.coupon.update({
-          where: { id: quote.couponId },
+        // Atomic conditional coupon redemption prevents concurrent overuse past maxUses
+        const couponClaim = await tx.coupon.updateMany({
+          where: {
+            id: quote.couponId,
+            isActive: true,
+            expiresAt: { gte: new Date() },
+            ...(quote.couponMaxUses !== null
+              ? { usedCount: { lt: quote.couponMaxUses } }
+              : {}),
+          },
           data: { usedCount: { increment: 1 } },
         });
+        if (couponClaim.count === 0) {
+          throw new BadRequestException('Coupon usage limit reached or coupon is no longer active');
+        }
       }
 
       const createdOrder = await tx.order.create({
@@ -470,7 +487,28 @@ export class OrdersService {
       });
       await tx.checkoutSession.deleteMany({ where: { userId } });
       return createdOrder;
-    });
+      });
+    } catch (err: unknown) {
+      if ((err as { code?: string })?.code === 'P2002' && input.idempotencyKey) {
+        const existing = await this.prisma.order.findUnique({
+          where: { idempotencyKey: input.idempotencyKey },
+          include: {
+            customer: { select: { id: true, name: true, phone: true, email: true } },
+            items: true,
+            addressSnapshot: true,
+            payment: true,
+            statusHistory: { orderBy: { createdAt: 'asc' } },
+          },
+        });
+        if (existing) {
+          if (existing.customerId !== userId) {
+            throw new ForbiddenException('Idempotency key conflict');
+          }
+          return serializeOrder(existing, { includeDeliveryOtp: true, includePickupOtp: false });
+        }
+      }
+      throw err;
+    }
 
     const dto = serializeOrder(created, { includeDeliveryOtp: false, includePickupOtp: false });
     this.realtime.emitToAdmin(SOCKET_EVENTS.ORDER_NEW, dto);
@@ -506,11 +544,16 @@ export class OrdersService {
       );
     }
 
+    if (body.paymentMethod === 'WALLET') {
+      throw new BadRequestException(
+        'Wallet payment is currently unavailable. Please select Cash on Delivery or Online payment.',
+      );
+    }
+
     return this.createOrderTransactional(userId, {
       items: body.items,
       addressId: body.addressId,
-      paymentMethod:
-        body.paymentMethod === 'WALLET' ? PaymentMethod.WALLET : PaymentMethod.COD,
+      paymentMethod: PaymentMethod.COD,
       couponCode: body.couponCode,
       deliveryInstructions: body.deliveryInstructions,
       deliveryNote: body.deliveryNote,

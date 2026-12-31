@@ -15,6 +15,7 @@ import {
   Query,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import * as crypto from 'node:crypto';
 import { BUSINESS_POLICY, USER_ROLES } from '../shared/constants';
 import {
   CommissionStatus,
@@ -40,6 +41,14 @@ import { RealtimeEmitterService } from '../realtime/realtime-bus.module';
 import { CurrentUser, Roles, type AuthenticatedUser } from '../common/decorators/auth.decorators';
 import { ZodValidationPipe } from '../common/pipes/zod-validation.pipe';
 import { serializeOrder, serializeSettlement } from '../common/serializers';
+
+function safeCompareOtp(expected: string | null | undefined, provided: string): boolean {
+  if (!expected) return false;
+  const a = Buffer.from(String(expected), 'utf8');
+  const b = Buffer.from(String(provided), 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
 
 @Injectable()
 export class DeliveryService {
@@ -317,25 +326,33 @@ export class DeliveryService {
         }),
       ]);
 
-    // Real 7-day earnings breakdown in Asia/Kolkata
-    const weeklyEarnings: Array<{ day: string; earnings: number }> = [];
-    for (let i = 6; i >= 0; i--) {
-      const d = new Date(Date.now() - i * 24 * 60 * 60 * 1000);
+    // Real 7-day earnings breakdown in Asia/Kolkata (batched concurrently to avoid N+1 latency)
+    const nowMs = Date.now();
+    const daySlots = Array.from({ length: 7 }, (_, idx) => {
+      const d = new Date(nowMs - (6 - idx) * 24 * 60 * 60 * 1000);
       const bizDate = getKolkataBusinessDate(d);
       const { startUtc, endUtc } = getKolkataDayRangeUtc(bizDate);
-      const dayAgg = await this.prisma.commission.aggregate({
-        where: { deliveryPartnerId: partnerId, creditedAt: { gte: startUtc, lte: endUtc } },
-        _sum: { commissionAmountPaise: true },
-      });
       const label = new Intl.DateTimeFormat('en-US', {
         timeZone: BUSINESS_POLICY.BUSINESS_TIMEZONE,
         weekday: 'short',
       }).format(d);
-      weeklyEarnings.push({
-        day: label,
-        earnings: paiseToRupees(dayAgg._sum.commissionAmountPaise ?? 0),
-      });
-    }
+      return { label, startUtc, endUtc };
+    });
+    const dayAggs = await Promise.all(
+      daySlots.map((slot) =>
+        this.prisma.commission.aggregate({
+          where: {
+            deliveryPartnerId: partnerId,
+            creditedAt: { gte: slot.startUtc, lte: slot.endUtc },
+          },
+          _sum: { commissionAmountPaise: true },
+        }),
+      ),
+    );
+    const weeklyEarnings = daySlots.map((slot, idx) => ({
+      day: slot.label,
+      earnings: paiseToRupees(dayAggs[idx]._sum.commissionAmountPaise ?? 0),
+    }));
 
     const todayCodPaise = todayCodOrders.reduce((s, o) => s + o.totalPaise, 0);
 
@@ -448,7 +465,7 @@ export class DeliveryService {
     if (!order.pickupOtpExpiry || new Date() > order.pickupOtpExpiry) {
       throw new BadRequestException('Pickup OTP has expired. Please contact the store.');
     }
-    if (order.pickupOtp !== otp) {
+    if (!safeCompareOtp(order.pickupOtp, otp)) {
       await this.prisma.order.update({
         where: { id: orderId },
         data: { pickupOtpAttempts: { increment: 1 } },
@@ -526,7 +543,7 @@ export class DeliveryService {
     if (order.deliveryOtpExpiresAt && new Date() > order.deliveryOtpExpiresAt) {
       throw new BadRequestException('Delivery OTP has expired. Ask admin to regenerate it.');
     }
-    if (!order.deliveryOtp || order.deliveryOtp !== otp) {
+    if (!safeCompareOtp(order.deliveryOtp, otp)) {
       await this.prisma.order.update({
         where: { id: orderId },
         data: { deliveryOtpAttempts: { increment: 1 } },

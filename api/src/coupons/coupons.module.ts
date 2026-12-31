@@ -32,6 +32,7 @@ export class CouponsService {
     couponId: string;
     code: string;
     discountPaise: number;
+    maxUses: number | null;
   }> {
     const normalized = code.trim().toUpperCase();
     const coupon = await this.prisma.coupon.findUnique({
@@ -89,6 +90,7 @@ export class CouponsService {
       couponId: coupon.id,
       code: coupon.code,
       discountPaise,
+      maxUses: coupon.maxUses ?? null,
     };
   }
 

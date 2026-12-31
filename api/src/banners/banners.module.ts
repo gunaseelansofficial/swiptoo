@@ -179,10 +179,10 @@ export class BannersService {
     }
 
     const desktopImage = desktopFile
-      ? await this.storageService.saveImage(desktopFile)
+      ? await this.storageService.saveImage(desktopFile, { scope: 'public', folder: 'banners' })
       : imageUrlFromBody;
     const mobileImage = mobileFile
-      ? await this.storageService.saveImage(mobileFile)
+      ? await this.storageService.saveImage(mobileFile, { scope: 'public', folder: 'banners' })
       : typeof body.mobileImage === 'string' && body.mobileImage.trim()
         ? body.mobileImage.trim()
         : null;
@@ -225,7 +225,7 @@ export class BannersService {
 
     let image = existing.image;
     if (desktopFile) {
-      image = await this.storageService.saveImage(desktopFile);
+      image = await this.storageService.saveImage(desktopFile, { scope: 'public', folder: 'banners' });
     } else if (body.removeImage === 'true') {
       image = '';
     } else if (typeof body.image === 'string' && body.image.trim()) {
@@ -234,7 +234,7 @@ export class BannersService {
 
     let mobileImage = existing.mobileImage;
     if (mobileFile) {
-      mobileImage = await this.storageService.saveImage(mobileFile);
+      mobileImage = await this.storageService.saveImage(mobileFile, { scope: 'public', folder: 'banners' });
     } else if (body.removeMobileImage === 'true') {
       mobileImage = null;
     } else if (body.mobileImage !== undefined) {

@@ -13,7 +13,12 @@ export const registerSchema = z.object({
     .string()
     .trim()
     .regex(/^[0-9+\-\s]{8,15}$/, 'Valid phone number is required'),
-  password: z.string().min(6, 'Password must be at least 6 characters').max(128),
+  password: z
+    .string()
+    .min(8, 'Password must be at least 8 characters')
+    .max(128)
+    .regex(/[A-Za-z]/, 'Password must include at least one letter')
+    .regex(/\d/, 'Password must include at least one number'),
 });
 
 export const loginSchema = z.object({
@@ -67,13 +72,14 @@ export const validateCartSchema = z.object({
         quantity: z.number().int().min(1).max(100),
       }),
     )
-    .min(1, 'Cart cannot be empty'),
+    .min(1, 'Cart cannot be empty')
+    .max(50, 'Cart cannot contain more than 50 distinct items'),
 });
 
 export const validateCouponSchema = z.object({
   code: z.string().trim().min(2).max(32).toUpperCase(),
   orderAmount: z.number().nonnegative(),
-  productIds: z.array(z.string().min(1)).optional(),
+  productIds: z.array(z.string().min(1)).max(100).optional(),
 });
 
 export const createCouponSchema = z.object({
@@ -96,7 +102,8 @@ export const createOrderSchema = z.object({
         quantity: z.number().int().min(1).max(100),
       }),
     )
-    .min(1, 'At least one item is required'),
+    .min(1, 'At least one item is required')
+    .max(50, 'Order cannot contain more than 50 distinct items'),
   addressId: z.string().min(1, 'Shipping address is required'),
   paymentMethod: z.enum([PAYMENT_METHODS.COD, PAYMENT_METHODS.ONLINE, PAYMENT_METHODS.WALLET]),
   couponCode: z.string().trim().toUpperCase().optional(),
@@ -114,7 +121,8 @@ export const createRazorpayOrderSchema = z.object({
         quantity: z.number().int().min(1).max(100),
       }),
     )
-    .min(1),
+    .min(1)
+    .max(50, 'Order cannot contain more than 50 distinct items'),
   addressId: z.string().min(1),
   couponCode: z.string().trim().toUpperCase().optional(),
 });
@@ -131,7 +139,8 @@ export const verifyRazorpayPaymentSchema = z.object({
         quantity: z.number().int().min(1).max(100),
       }),
     )
-    .min(1),
+    .min(1)
+    .max(50, 'Order cannot contain more than 50 distinct items'),
   addressId: z.string().min(1),
   couponCode: z.string().trim().toUpperCase().optional(),
   deliveryInstructions: z.array(z.string().trim().max(100)).max(10).optional(),

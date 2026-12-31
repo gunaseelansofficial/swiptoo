@@ -17,12 +17,22 @@ import {
 import { FilesInterceptor } from '@nestjs/platform-express';
 import { ApiBearerAuth, ApiConsumes, ApiOperation, ApiTags } from '@nestjs/swagger';
 import * as multer from 'multer';
+import { z } from 'zod';
 import { USER_ROLES } from '../shared/constants';
 import { Prisma, rupeesToPaise, type Category } from '../shared/database';
 import { PrismaService } from '../prisma/prisma.module';
 import { StorageService, imageFileFilter } from '../storage/storage.module';
 import { CurrentUser, Public, Roles, type AuthenticatedUser } from '../common/decorators/auth.decorators';
+import { ZodValidationPipe } from '../common/pipes/zod-validation.pipe';
 import { serializeCategory, serializeProduct, serializeReview } from '../common/serializers';
+
+const bulkUpdateProductsSchema = z.object({
+  ids: z.array(z.string().min(1)).min(1).max(200),
+  categoryId: z.string().min(1).optional(),
+  subCategoryId: z.string().min(1).optional().nullable(),
+  stock: z.number().int().min(0).max(1_000_000).optional(),
+  isActive: z.boolean().optional(),
+});
 
 function parseJsonField<T>(val: unknown, fallback: T): T {
   if (val === undefined || val === null || val === '') return fallback;
@@ -412,7 +422,7 @@ export class ProductsService {
     const uploadedUrls: string[] = [];
     if (files && files.length > 0) {
       for (const f of files) {
-        uploadedUrls.push(await this.storageService.saveImage(f));
+        uploadedUrls.push(await this.storageService.saveImage(f, { scope: 'public', folder: 'products' }));
       }
     } else if (body.images) {
       const parsed = parseJsonField<string[]>(body.images, []);
@@ -649,7 +659,7 @@ export class ProductsService {
       const uploaded: string[] = [];
       if (files && files.length > 0) {
         for (const f of files) {
-          uploaded.push(await this.storageService.saveImage(f));
+          uploaded.push(await this.storageService.saveImage(f, { scope: 'public', folder: 'products' }));
         }
       }
       nextImageUrls = [...kept, ...uploaded];
@@ -1077,14 +1087,8 @@ export class ProductsController {
   @ApiBearerAuth()
   @ApiOperation({ summary: 'Bulk update products (admin)' })
   async bulkUpdate(
-    @Body()
-    body: {
-      ids: string[];
-      categoryId?: string;
-      subCategoryId?: string | null;
-      stock?: number;
-      isActive?: boolean;
-    },
+    @Body(new ZodValidationPipe(bulkUpdateProductsSchema))
+    body: z.infer<typeof bulkUpdateProductsSchema>,
   ) {
     return { success: true, ...(await this.productsService.bulkUpdate(body)) };
   }

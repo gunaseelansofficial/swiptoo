@@ -1325,11 +1325,14 @@ export class AuthService {
       throw new UnauthorizedException('Refresh token is revoked or expired');
     }
 
-    // Rotate refresh token atomically
-    await this.prisma.refreshToken.update({
-      where: { id: stored.id },
+    // Rotate refresh token atomically (prevents concurrent replay)
+    const revoked = await this.prisma.refreshToken.updateMany({
+      where: { id: stored.id, revokedAt: null },
       data: { revokedAt: new Date() },
     });
+    if (revoked.count === 0) {
+      throw new UnauthorizedException('Refresh token has already been rotated or revoked');
+    }
 
     const tokens = await this.issueTokensForUser(
       stored.user.id,

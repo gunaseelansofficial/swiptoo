@@ -20,6 +20,7 @@ import {
   type AuthenticatedUser,
 } from './common/decorators/auth.decorators';
 import { PrismaService } from './prisma/prisma.module';
+import { EnvService } from './config/env.module';
 import { StorageService, imageFileFilter } from './storage/storage.module';
 import { StorefrontCmsService } from './storefront.service';
 import type { CmsSectionDto, StorefrontSnapshotDto } from './shared/storefront-types';
@@ -42,6 +43,7 @@ class StorefrontController {
   constructor(
     private db: PrismaService,
     private cms: StorefrontCmsService,
+    private envService: EnvService,
   ) {}
 
   @Public()
@@ -56,7 +58,7 @@ class StorefrontController {
   @Public()
   @Get('offers')
   async offers() {
-    const whitelist = (process.env.STOREFRONT_COUPONS || '')
+    const whitelist = (this.envService.get('STOREFRONT_COUPONS') || '')
       .split(',')
       .map((v) => v.trim())
       .filter(Boolean);
@@ -191,7 +193,7 @@ class AdminStorefrontController {
   )
   async uploadImage(@UploadedFile() file?: Express.Multer.File) {
     if (!file) throw new BadRequestException('Image file is required');
-    const saved = await this.storage.saveImage(file);
+    const saved = await this.storage.saveImage(file, { scope: 'public', folder: 'storefront' });
     return { success: true, path: saved, url: saved };
   }
 

@@ -354,7 +354,7 @@ export class CategoriesService {
 
     let image = body.image || null;
     if (file) {
-      image = await this.storageService.saveImage(file);
+      image = await this.storageService.saveImage(file, { scope: 'public', folder: 'categories' });
     }
 
     const created = await this.prisma.category.create({
@@ -416,7 +416,7 @@ export class CategoriesService {
 
     let image = body.image ?? existing.image;
     if (file) {
-      image = await this.storageService.saveImage(file);
+      image = await this.storageService.saveImage(file, { scope: 'public', folder: 'categories' });
     }
 
     let nextSlug = existing.slug;
