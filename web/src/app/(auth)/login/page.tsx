@@ -74,7 +74,8 @@ function LoginEntryContent() {
   const handleContinue = (e: React.FormEvent) => {
     e.preventDefault();
     if (!valid) return;
-    const contact = mode === 'mobile' ? mobile.replace(/\D/g, '').slice(0, 10) : email.trim().toLowerCase();
+    const contact =
+      mode === 'mobile' ? mobile.replace(/\D/g, '').slice(0, 10) : email.trim().toLowerCase();
     writeAuthFlow({
       contactType: mode,
       contact,

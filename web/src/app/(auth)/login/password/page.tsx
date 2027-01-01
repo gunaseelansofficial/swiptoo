@@ -7,7 +7,7 @@ import toast from 'react-hot-toast';
 import { AuthShell } from '@/components/auth/AuthShell';
 import { PasswordInput } from '@/components/auth/AuthInputs';
 import { customerApi } from '@/lib/api';
-import { readAuthFlow, writeAuthFlow } from '@/lib/auth-flow';
+import { readAuthFlow, resolvePostAuthDestination, writeAuthFlow } from '@/lib/auth-flow';
 import { useAuth } from '@/providers/AuthProvider';
 import type { AuthTokensDto } from '@/shared/types';
 
@@ -53,19 +53,14 @@ export default function LoginPasswordPage() {
       );
       setSession(res.user, res.accessToken, res.refreshToken);
       const flow = readAuthFlow();
-      if (res.user.role === 'ADMIN') {
-        router.replace('/admin');
-        return;
-      }
-      if (res.user.role === 'DELIVERY_PARTNER') {
-        router.replace('/delivery');
+      const dest = resolvePostAuthDestination(res.user.role, flow?.redirect);
+      if (res.user.role === 'ADMIN' || res.user.role === 'DELIVERY_PARTNER') {
+        router.replace(dest);
         return;
       }
       writeAuthFlow({
-        flow:
-          flow?.redirect?.startsWith('/checkout') || flow?.redirect?.startsWith('/payment')
-            ? 'checkout'
-            : 'existing',
+        redirect: dest,
+        flow: dest.startsWith('/checkout') || dest.startsWith('/payment') ? 'checkout' : 'existing',
         authOperation: 'login',
         userName: res.user.name,
       });

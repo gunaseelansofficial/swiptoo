@@ -70,7 +70,7 @@ export default function ChooseLoginMethodPage() {
   const [signupHref, setSignupHref] = useState('/signup');
   useEffect(() => {
     const flow = readAuthFlow();
-    if (flow?.redirect && (flow.redirect.startsWith('/checkout') || flow.redirect.startsWith('/payment'))) {
+    if (flow?.redirect && flow.redirect !== '/') {
       setSignupHref(`/signup?redirect=${encodeURIComponent(flow.redirect)}`);
     }
   }, []);

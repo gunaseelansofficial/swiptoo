@@ -73,3 +73,25 @@ export function isValidIndianMobile(digits: string): boolean {
 export function isValidEmail(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
 }
+
+/**
+ * Resolves the safe post-authentication destination for a given user role,
+ * preventing open redirects and unauthorized cross-role deep links.
+ */
+export function resolvePostAuthDestination(
+  role: 'ADMIN' | 'DELIVERY_PARTNER' | 'CUSTOMER',
+  requestedRedirect?: string | null,
+): string {
+  const safe = sanitizeInternalRedirect(requestedRedirect);
+  if (role === 'ADMIN') {
+    return safe.startsWith('/admin') ? safe : '/admin';
+  }
+  if (role === 'DELIVERY_PARTNER') {
+    return safe.startsWith('/delivery') ? safe : '/delivery';
+  }
+  // CUSTOMER must never be redirected to admin or delivery portals
+  if (safe.startsWith('/admin') || safe.startsWith('/delivery')) {
+    return '/';
+  }
+  return safe;
+}

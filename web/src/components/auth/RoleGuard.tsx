@@ -48,7 +48,7 @@ export function RoleGuard({ allowedRoles, children }: RoleGuardProps) {
             Access Denied
           </h1>
           <p className="text-sm text-text-secondary mt-2">
-            Your account ({user.email}) is signed in as{' '}
+            Your account ({user.email || user.phone || user.name}) is signed in as{' '}
             <span className="font-semibold text-text-primary">{user.role}</span> and does not
             have permission to view this area.
           </p>

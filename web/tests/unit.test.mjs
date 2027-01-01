@@ -77,3 +77,31 @@ test('web/src/lib/api.ts reads NEXT_PUBLIC_API_URL, NEXT_PUBLIC_SOCKET_URL, and 
   assert.match(src, /NEXT_PUBLIC_RAZORPAY_KEY_ID/);
   assert.doesNotMatch(src, /RAZORPAY_KEY_SECRET/);
 });
+
+test('AUTH-AUD-001: /login renders LoginEntryPage (not duplicate ChooseLoginMethodPage)', () => {
+  const loginSrc = fs.readFileSync(path.join(webRoot, 'src/app/(auth)/login/page.tsx'), 'utf8');
+  const methodSrc = fs.readFileSync(path.join(webRoot, 'src/app/(auth)/login/method/page.tsx'), 'utf8');
+  assert.match(loginSrc, /export default function LoginEntryPage/);
+  assert.match(loginSrc, /writeAuthFlow\(/);
+  assert.match(loginSrc, /router\.push\('\/login\/method'\)/);
+  assert.notEqual(loginSrc, methodSrc);
+});
+
+test('AUTH-AUD-002 & AUTH-AUD-005: password and OTP login use shared resolvePostAuthDestination', () => {
+  const pwdSrc = fs.readFileSync(path.join(webRoot, 'src/app/(auth)/login/password/page.tsx'), 'utf8');
+  const otpSrc = fs.readFileSync(path.join(webRoot, 'src/app/(auth)/login/otp/page.tsx'), 'utf8');
+  const methodSrc = fs.readFileSync(path.join(webRoot, 'src/app/(auth)/login/method/page.tsx'), 'utf8');
+  assert.match(pwdSrc, /resolvePostAuthDestination\(/);
+  assert.match(otpSrc, /resolvePostAuthDestination\(/);
+  assert.match(otpSrc, /ADMIN/);
+  assert.match(otpSrc, /DELIVERY_PARTNER/);
+  assert.match(methodSrc, /flow\?\.redirect && flow\.redirect !== '\/'/);
+});
+
+test('AUTH-AUD-003 & AUTH-AUD-008: AuthProvider explicit states and RoleGuard phone-only display', () => {
+  const authProviderSrc = fs.readFileSync(path.join(webRoot, 'src/providers/AuthProvider.tsx'), 'utf8');
+  const guardSrc = fs.readFileSync(path.join(webRoot, 'src/components/auth/RoleGuard.tsx'), 'utf8');
+  assert.match(authProviderSrc, /INITIALIZING.*GUEST.*AUTHENTICATED/);
+  assert.match(authProviderSrc, /hasLocalToken/);
+  assert.match(guardSrc, /user\.email \|\| user\.phone \|\| user\.name/);
+});

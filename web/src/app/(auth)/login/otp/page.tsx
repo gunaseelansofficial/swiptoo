@@ -8,7 +8,7 @@ import toast from 'react-hot-toast';
 import { AuthShell } from '@/components/auth/AuthShell';
 import { OtpInputGrid } from '@/components/auth/AuthInputs';
 import { customerApi } from '@/lib/api';
-import { readAuthFlow, writeAuthFlow } from '@/lib/auth-flow';
+import { readAuthFlow, resolvePostAuthDestination, writeAuthFlow } from '@/lib/auth-flow';
 import { useAuth } from '@/providers/AuthProvider';
 import type { UserDto } from '@/shared/types';
 
@@ -81,11 +81,14 @@ export default function LoginOtpPage() {
       if (res.accessToken && res.refreshToken && res.user) {
         const flow = readAuthFlow();
         setSession(res.user, res.accessToken, res.refreshToken);
+        const dest = resolvePostAuthDestination(res.user.role, flow?.redirect);
+        if (res.user.role === 'ADMIN' || res.user.role === 'DELIVERY_PARTNER') {
+          router.replace(dest);
+          return;
+        }
         writeAuthFlow({
-          flow:
-            flow?.redirect?.startsWith('/checkout') || flow?.redirect?.startsWith('/payment')
-              ? 'checkout'
-              : 'existing',
+          redirect: dest,
+          flow: dest.startsWith('/checkout') || dest.startsWith('/payment') ? 'checkout' : 'existing',
           authOperation: 'login',
           userName: res.user.name,
         });
