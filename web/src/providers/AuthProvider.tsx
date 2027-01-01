@@ -9,8 +9,11 @@ import { SOCKET_EVENTS, type OrderStatusChangedPayload, type UserDto } from '@/s
 import { SOCKET_URL, webApi, webTokenStorage } from '@/lib/api';
 import { clearAuthFlow } from '@/lib/auth-flow';
 
+export type AuthStatus = 'INITIALIZING' | 'GUEST' | 'AUTHENTICATED';
+
 interface AuthContextValue {
   user: UserDto | null;
+  authStatus: AuthStatus;
   authLoading: boolean;
   isAuthenticated: boolean;
   setUser: React.Dispatch<React.SetStateAction<UserDto | null>>;
@@ -44,16 +47,26 @@ export function isAuthorizedRedirectForRole(path: string | null | undefined, rol
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<UserDto | null>(null);
+  const [authStatus, setAuthStatus] = useState<AuthStatus>('INITIALIZING');
   const [authLoading, setAuthLoading] = useState(true);
   const [socket, setSocket] = useState<Socket | null>(null);
 
   const refreshUser = useCallback(async (): Promise<UserDto | null> => {
     try {
-      const res = await webApi.me();
+      const hasLocalToken = Boolean(
+        webTokenStorage.getAccessToken() || webTokenStorage.getRefreshToken(),
+      );
+      // Avoid firing a redundant POST /auth/refresh 401 for cold unauthenticated guests;
+      // still call GET /auth/me once so valid HttpOnly cookies restore seamlessly.
+      const res = hasLocalToken
+        ? await webApi.me()
+        : await webApi.request<{ success: true; user: UserDto }>('/auth/me', { method: 'GET' }, false);
       setUser(res.user);
+      setAuthStatus('AUTHENTICATED');
       return res.user;
     } catch {
       setUser(null);
+      setAuthStatus('GUEST');
       return null;
     } finally {
       setAuthLoading(false);
@@ -96,6 +109,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const setSession = useCallback((nextUser: UserDto, accessToken: string, refreshToken: string) => {
     webTokenStorage.setTokens(accessToken, refreshToken);
     setUser(nextUser);
+    setAuthStatus('AUTHENTICATED');
     setAuthLoading(false);
   }, []);
 
@@ -108,6 +122,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     webTokenStorage.clearTokens();
     clearAuthFlow();
     setUser(null);
+    setAuthStatus('GUEST');
     toast.success('Signed out');
   }, []);
 
@@ -115,6 +130,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     <AuthContext.Provider
       value={{
         user,
+        authStatus,
         authLoading,
         isAuthenticated: Boolean(user),
         setUser,
