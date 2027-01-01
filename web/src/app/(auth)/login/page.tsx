@@ -1,21 +1,30 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
-import { ChevronRight, Lock, Smartphone } from 'lucide-react';
-import toast from 'react-hot-toast';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { ArrowRight } from 'lucide-react';
 import { AuthShell } from '@/components/auth/AuthShell';
+import { ContactTabs, EmailInput, MobileInput } from '@/components/auth/AuthInputs';
 import { customerApi } from '@/lib/api';
-import { readAuthFlow, writeAuthFlow } from '@/lib/auth-flow';
+import {
+  isValidEmail,
+  isValidIndianMobile,
+  maskIdentifierLocal,
+  readAuthFlow,
+  sanitizeInternalRedirect,
+  writeAuthFlow,
+} from '@/lib/auth-flow';
 import type { AuthSettingsDto } from '@/shared/types';
 
-export default function ChooseLoginMethodPage() {
+function LoginEntryContent() {
   const router = useRouter();
-  const [masked, setMasked] = useState('');
-  const [contactType, setContactType] = useState<'mobile' | 'email'>('mobile');
-  const [contact, setContact] = useState('');
-  const [sendingOtp, setSendingOtp] = useState(false);
+  const sp = useSearchParams();
+  const redirectParam = sp.get('redirect');
+
+  const [mode, setMode] = useState<'mobile' | 'email'>('mobile');
+  const [mobile, setMobile] = useState('');
+  const [email, setEmail] = useState('');
   const [cfg, setCfg] = useState<Partial<AuthSettingsDto>>({
     enableMobileOtp: true,
     enableEmailOtp: true,
@@ -25,137 +34,130 @@ export default function ChooseLoginMethodPage() {
   });
 
   useEffect(() => {
-    const flow = readAuthFlow();
-    if (!flow?.contact) {
-      router.replace('/login');
-      return;
+    const existing = readAuthFlow();
+    if (redirectParam) {
+      writeAuthFlow({ redirect: sanitizeInternalRedirect(redirectParam) });
+    } else {
+      // Clear stale redirect from any aborted checkout login so normal sign-in goes to '/'
+      writeAuthFlow({ redirect: '/', flow: 'existing', authOperation: 'login' });
+      if (existing?.contact) {
+        if (existing.contactType === 'email') setEmail(existing.contact);
+        else setMobile(existing.contact.replace(/^\+91/, '').replace(/\D/g, '').slice(0, 10));
+      }
     }
-    setContactType(flow.contactType);
-    setContact(flow.contact);
-    setMasked(flow.maskedContact || flow.contact);
 
     customerApi
       .get<{ success: true; config: Partial<AuthSettingsDto> }>('/auth/config')
       .then((res) => {
-        if (res.config) setCfg(res.config);
+        if (!res.config) return;
+        setCfg(res.config);
+        const mobileOn = res.config.enableMobileOtp || res.config.enableMobilePassword;
+        const emailOn = res.config.enableEmailOtp || res.config.enableEmailPassword;
+        if (!mobileOn && emailOn) setMode('email');
       })
       .catch(() => {});
-  }, [router]);
+  }, [redirectParam]);
 
-  const otpEnabled = contactType === 'mobile' ? cfg.enableMobileOtp !== false : cfg.enableEmailOtp !== false;
-  const pwdEnabled =
-    contactType === 'mobile' ? cfg.enableMobilePassword !== false : cfg.enableEmailPassword !== false;
+  const mobileAllowed = Boolean(cfg.enableMobileOtp || cfg.enableMobilePassword);
+  const emailAllowed = Boolean(cfg.enableEmailOtp || cfg.enableEmailPassword);
 
-  const handleChooseOtp = async () => {
-    if (!contact) return;
-    setSendingOtp(true);
-    try {
-      const res = await customerApi.post<{
-        success: true;
-        maskedContact: string;
-      }>('/auth/otp/request', {
-        identifier: contact,
-        contactType,
-        purpose: 'LOGIN',
-      });
-      writeAuthFlow({ maskedContact: res.maskedContact });
-      router.push('/login/otp');
-    } catch (err) {
-      toast.error((err as Error).message || 'Unable to send OTP right now.');
-    } finally {
-      setSendingOtp(false);
-    }
+  const valid = mode === 'mobile' ? isValidIndianMobile(mobile) : isValidEmail(email);
+  const mobileErr =
+    mobile.length > 0 && !isValidIndianMobile(mobile)
+      ? 'Please enter a valid 10-digit Indian mobile number.'
+      : null;
+  const emailErr =
+    email.trim().length > 0 && !isValidEmail(email)
+      ? 'Please enter a valid email address.'
+      : null;
+
+  const handleContinue = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!valid) return;
+    const contact =
+      mode === 'mobile' ? mobile.replace(/\D/g, '').slice(0, 10) : email.trim().toLowerCase();
+    writeAuthFlow({
+      contactType: mode,
+      contact,
+      maskedContact: maskIdentifierLocal(mode, contact),
+      redirect: sanitizeInternalRedirect(redirectParam ?? readAuthFlow()?.redirect),
+    });
+    router.push('/login/method');
   };
 
-  const [signupHref, setSignupHref] = useState('/signup');
-  useEffect(() => {
-    const flow = readAuthFlow();
-    if (flow?.redirect && (flow.redirect.startsWith('/checkout') || flow.redirect.startsWith('/payment'))) {
-      setSignupHref(`/signup?redirect=${encodeURIComponent(flow.redirect)}`);
-    }
-  }, []);
-
   return (
-    <AuthShell backHref="/login">
+    <AuthShell
+      eyebrow="Customer Sign In"
+      footer={
+        <p className="text-balance">
+          By continuing, you agree to our{' '}
+          <Link href="/account/support" className="text-[#006B39] underline">
+            Terms of Service
+          </Link>{' '}
+          and{' '}
+          <Link href="/account/support" className="text-[#006B39] underline">
+            Privacy Policy
+          </Link>
+          .
+        </p>
+      }
+    >
       <div>
         <h1 className="text-[28px] leading-[36px] tracking-[-0.3px] font-bold text-[#161616]">
-          Choose how to log in
+          Login or Sign Up
         </h1>
-        {masked && (
-          <div className="mt-2 inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#F7F8FA] border border-[#E8E8E8]">
-            <span className="text-[14px] font-semibold text-[#161616] tabular-nums">{masked}</span>
-            <Link href="/login" className="text-[12px] text-[#006B39] font-semibold hover:underline">
-              Edit
-            </Link>
-          </div>
-        )}
+        <p className="text-[14px] text-[#525252] mt-1">
+          Get your daily essentials delivered in minutes.
+        </p>
       </div>
 
-      {otpEnabled && (
-        <button
-          type="button"
-          disabled={sendingOtp}
-          onClick={() => void handleChooseOtp()}
-          className="group p-4 rounded-xl border-2 border-[#008749] bg-[#EFFAF3]/50 hover:bg-[#EFFAF3] flex items-center justify-between gap-3 transition-colors text-left cursor-pointer disabled:opacity-60"
-        >
-          <div className="flex items-center gap-3.5">
-            <span className="w-11 h-11 rounded-xl bg-[#008749] text-white flex items-center justify-center shrink-0">
-              <Smartphone size={21} />
-            </span>
-            <div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-[16px] font-semibold text-[#161616]">
-                  {sendingOtp ? 'Sending OTP…' : 'Login with OTP'}
-                </span>
-                <span className="px-2 py-0.5 rounded-full bg-[#FFD600] text-[#161616] text-[11px] font-bold">
-                  Recommended
-                </span>
-              </div>
-              <p className="text-[12px] text-[#525252] mt-0.5">
-                Receive a one-time verification code.
-              </p>
-            </div>
-          </div>
-          <ChevronRight
-            size={21}
-            className="text-[#006B39] group-hover:translate-x-0.5 transition-transform shrink-0"
-          />
-        </button>
-      )}
+      <ContactTabs
+        mode={mode}
+        onChange={setMode}
+        showMobile={mobileAllowed}
+        showEmail={emailAllowed}
+      />
 
-      {pwdEnabled && (
-        <Link
-          href="/login/password"
-          className="group p-4 rounded-xl border border-[#E8E8E8] bg-white hover:border-[#008749] flex items-center justify-between gap-3 transition-colors"
+      <form onSubmit={handleContinue} className="flex flex-col gap-4">
+        {mode === 'mobile' ? (
+          <MobileInput value={mobile} onChange={setMobile} error={mobileErr} />
+        ) : (
+          <EmailInput value={email} onChange={setEmail} error={emailErr} />
+        )}
+
+        <button
+          type="submit"
+          disabled={!valid}
+          className="h-[52px] w-full rounded-xl bg-[#008749] hover:bg-[#006B39] disabled:bg-[#E8E8E8] disabled:text-[#525252] disabled:cursor-not-allowed text-white text-[14px] font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
         >
-          <div className="flex items-center gap-3.5">
-            <span className="w-11 h-11 rounded-xl bg-[#F7F8FA] border border-[#E8E8E8] text-[#161616] flex items-center justify-center shrink-0">
-              <Lock size={20} />
-            </span>
-            <div>
-              <span className="text-[16px] font-semibold text-[#161616] block">
-                Login with Password
-              </span>
-              <p className="text-[12px] text-[#525252] mt-0.5">
-                Use your existing account password.
-              </p>
-            </div>
-          </div>
-          <ChevronRight
-            size={21}
-            className="text-[#525252] group-hover:text-[#006B39] group-hover:translate-x-0.5 transition-transform shrink-0"
-          />
-        </Link>
-      )}
+          <span>Continue</span>
+          <ArrowRight size={18} />
+        </button>
+      </form>
 
       {cfg.enableRegistration !== false && (
-        <p className="text-[14px] text-[#525252] text-center pt-2">
+        <p className="text-[14px] text-[#525252] text-center pt-1">
           New to Swipto?{' '}
-          <Link href={signupHref} className="text-[#006B39] font-semibold hover:underline">
+          <Link
+            href={
+              redirectParam
+                ? `/signup?redirect=${encodeURIComponent(sanitizeInternalRedirect(redirectParam))}`
+                : '/signup'
+            }
+            className="text-[#006B39] font-semibold hover:underline"
+          >
             Create Account
           </Link>
         </p>
       )}
     </AuthShell>
+  );
+}
+
+export default function LoginEntryPage() {
+  return (
+    <Suspense fallback={<div className="min-h-screen bg-[#F7F8FA]" />}>
+      <LoginEntryContent />
+    </Suspense>
   );
 }

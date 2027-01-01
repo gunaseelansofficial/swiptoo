@@ -502,19 +502,19 @@ export class AuthController {
     };
   }
 
+  @Public()
   @HttpCode(HttpStatus.OK)
   @Post('logout')
-  @ApiBearerAuth()
-  @ApiOperation({ summary: 'Revoke refresh token and clear session cookies' })
+  @ApiOperation({ summary: 'Revoke refresh token and clear session cookies (works even if access token expired)' })
   async logout(
     @Body() body: { refreshToken?: string },
     @Req() req: Request,
     @Res({ passthrough: true }) res: Response,
-    @CurrentUser() user: AuthenticatedUser,
+    @CurrentUser() user?: AuthenticatedUser,
   ) {
     const cookies = req.cookies as Record<string, string> | undefined;
     const token = body?.refreshToken || cookies?.swiftoo_refresh_token;
-    await this.authService.logout(token, user.id);
+    await this.authService.logout(token, user?.id);
     this.clearAuthCookies(res);
     return { success: true, message: 'Logged out successfully' };
   }
